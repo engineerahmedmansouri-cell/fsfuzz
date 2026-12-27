@@ -1,0 +1,79 @@
+# Build the Android common kernel (C binder) with KASAN + lockdep, boot it in
+# QEMU and run binder_exerciser: many transactions with varying scheduling
+# priorities, plus nested callbacks, to exercise the Android-only priority
+# inheritance state machine in drivers/android/binder.c.
+name: binder-priority-exerciser
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "how long to run the exerciser"
+        default: "240"
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison bc libelf-dev \
+            libssl-dev dwarves qemu-system-x86 busybox-static cpio
+
+      - name: Fetch the Android common kernel
+        run: |
+          set -e
+          git clone --depth 1 -b android16-6.12 \
+            https://github.com/aosp-mirror/kernel_common.git ack
+          cd ack && git rev-parse HEAD > ../ack-sha.txt
+
+      - name: Configure and build with KASAN + lockdep
+        run: |
+          set -e
+          cd ack
+          make x86_64_defconfig
+          ./scripts/config -e EXPERT -e ANDROID -e ANDROID_BINDER_IPC \
+            -e ANDROID_BINDERFS -e KASAN -e KASAN_INLINE -e KASAN_VMALLOC \
+            -e DEBUG_KERNEL -e PROVE_LOCKING -e DEBUG_LIST -e DEBUG_ATOMIC_SLEEP \
+            -e DEBUG_INFO -e DEBUG_INFO_DWARF5 -e FRAME_POINTER \
+            -e KALLSYMS -e KALLSYMS_ALL -e BLK_DEV_LOOP \
+            -e DEVTMPFS -e DEVTMPFS_MOUNT -e SERIAL_8250 -e SERIAL_8250_CONSOLE \
+            -e VIRTIO -e VIRTIO_PCI -e VIRTIO_BLK -e TMPFS -e PREEMPT
+          ./scripts/config --disable DEBUG_INFO_NONE
+          make olddefconfig
+          echo "--- config that matters ---"
+          grep -E '^CONFIG_(ANDROID_BINDER_IPC|ANDROID_BINDERFS|KASAN|PROVE_LOCKING|DEBUG_LIST|PREEMPT)=' .config
+          make -j"$(nproc)" bzImage
+
+      - name: Build exerciser and initramfs
+        run: |
+          set -e
+          gcc -O2 -static -o binder_exerciser binder-prio/binder_exerciser.c
+          rm -rf ird && mkdir -p ird/bin ird/proc ird/sys ird/dev ird/tmp
+          cp /bin/busybox ird/bin/busybox
+          cp binder_exerciser ird/binder_exerciser
+          cp binder-prio/binder-init ird/init
+          chmod +x ird/init ird/binder_exerciser
+          ( cd ird && find . | cpio -o -H newc --quiet | gzip -9 ) > initramfs.cpio.gz
+
+      - name: Boot and run
+        run: |
+          set +e
+          timeout 1200 qemu-system-x86_64 -m 3072 -smp 4 -no-reboot \
+            -kernel ack/arch/x86/boot/bzImage -initrd initramfs.cpio.gz \
+            -append "console=ttyS0 rdinit=/init loglevel=8 panic=1 oops=panic" \
+            -nographic -monitor none > dmesg-binder.log 2>&1
+          echo "qemu exit: $?"
+          echo "--- verdict ---"
+          grep -E "KASAN|BUG:|WARNING:|possible circular|inconsistent lock state|INFO: task hung" dmesg-binder.log | head -40
+          echo "--- tail ---"
+          tail -30 dmesg-binder.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmesg-binder
+          path: |
+            dmesg-binder.log
+            ack-sha.txt
