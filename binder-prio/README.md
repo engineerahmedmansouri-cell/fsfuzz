@@ -9,6 +9,10 @@ PENDING/SET/ABORT state machine around `thread->prio_lock`).
 
 This harness drives that code from an unprivileged userspace program:
 
+- `binder_uapi.h` - the driver's real UAPI header, vendored. The exerciser
+  compiles against it and `_Static_assert`s the ABI constants, because the
+  first version hand-wrote them, got the binder object type wrong, and every
+  transaction was rejected - which looked like a driver refusing the workload.
 - `binder_exerciser.c` - one process becomes the binder context manager and
   answers transactions; N children send synchronous and oneway transactions
   with rotating scheduling policies (SCHED_FIFO / SCHED_RR / OTHER / BATCH /
@@ -34,6 +38,17 @@ What to look for in `dmesg-binder.log`:
   against what is already filed before it becomes a claim; lockdep splats in
   long-standing code are often known false positives.
 
-Not yet validated against a running binder: the protocol handling in the
-exerciser is deliberately minimal (it frees buffers, replies, and ignores
-commands it does not need), so the first run doubles as a smoke test.
+The exerciser says which of three things happened, in the log:
+
+- `SURFACE_NOT_REACHED: ...` and exit 2: no device, no context manager, or a
+  second open failed. The run proves nothing; do not read it as clean.
+- `SUMMARY txn=0 ...` / `VERDICT: nothing reached the driver` and exit 3: the
+  device opened but no transaction was delivered. Still nothing.
+- `SUMMARY txn=... nested=...` with `VERDICT: surface reached`: real coverage.
+
+Reply protocol: a binder thread may only reply to the transaction on top of its
+stack, so after the server sends the nested call it waits for `BR_REPLY` of
+that nested call before replying to the outer one. Replying immediately fails
+with "reply to wrong transaction".
+
+Not yet validated against a running binder: this build has not been booted.
