@@ -1,0 +1,156 @@
+# exfat run
+
+images: 202
+
+- KERNEL_COMPLAINT: 0
+- MOUNTED_OPS_PARTIAL: 0
+- MOUNTED_OPS: 141
+- MOUNTED_NO_OPS: 0
+- NO_BOOT: 0
+- REJECTED: 61
+
+## KERNEL_COMPLAINT / PARTIAL / OPS
+
+- `exfat__dirent10_attr__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent10_attr__0x7fff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent10_attr__0xfffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent10_attr__0xffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent10_num_ext__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent10_num_ext__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent10_num_ext__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent10_num_ext__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_data_len__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_data_len__0x7fffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_data_len__0xfffffffffffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_data_len__0xffffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_first_cluster__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_first_cluster__0x7fffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_first_cluster__0xfffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_first_cluster__0xffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_name_len__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_name_len__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_name_len__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_name_len__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_stream_flags__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_stream_flags__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_stream_flags__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_stream_flags__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_valid_size__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_valid_size__0x7fffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_valid_size__0xfffffffffffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent11_valid_size__0xffffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent13_attr__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent13_attr__0x7fff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent13_attr__0xfffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent13_attr__0xffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent13_num_ext__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent13_num_ext__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent13_num_ext__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent13_num_ext__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_data_len__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_data_len__0x7fffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_data_len__0xfffffffffffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_data_len__0xffffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_first_cluster__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_first_cluster__0x7fffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_first_cluster__0xfffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_first_cluster__0xffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_name_len__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_name_len__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_name_len__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_name_len__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_stream_flags__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_stream_flags__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_stream_flags__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_valid_size__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_valid_size__0x7fffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_valid_size__0xfffffffffffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent14_valid_size__0xffffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent4_attr__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent4_attr__0x7fff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent4_attr__0xfffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent4_attr__0xffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent4_num_ext__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent4_num_ext__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent4_num_ext__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent4_num_ext__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_data_len__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_data_len__0x7fffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_data_len__0xfffffffffffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_data_len__0xffffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_first_cluster__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_first_cluster__0x7fffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_first_cluster__0xfffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_first_cluster__0xffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_name_len__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_name_len__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_name_len__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_name_len__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_stream_flags__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_stream_flags__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_stream_flags__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_stream_flags__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_valid_size__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_valid_size__0x7fffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_valid_size__0xfffffffffffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent5_valid_size__0xffffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent7_attr__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent7_attr__0x7fff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent7_attr__0xfffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent7_attr__0xffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent7_num_ext__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent7_num_ext__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent7_num_ext__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent7_num_ext__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_data_len__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_data_len__0x7fffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_data_len__0xfffffffffffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_data_len__0xffffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_first_cluster__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_first_cluster__0x7fffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_first_cluster__0xfffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_first_cluster__0xffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_name_len__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_name_len__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_name_len__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_name_len__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_stream_flags__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_stream_flags__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_stream_flags__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_stream_flags__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_valid_size__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_valid_size__0x7fffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_valid_size__0xfffffffffffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__dirent8_valid_size__0xffffffffffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry1__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry1__0x7fffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry1__0xfffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry2__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry2__0x7fffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry2__0xfffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry3__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry3__0x7fffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry3__0xfffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry3__0xffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry4__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry4__0x7fffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry4__0xfffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry5__0xfffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry6__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry6__0x7fffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry6__0xfffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry6__0xffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry7__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry7__0x7fffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry7__0xfffffffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__fat_entry7__0xffffffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__percent_in_use__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__percent_in_use__0x7f` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__percent_in_use__0xfe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__percent_in_use__0xff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__volume_flags__0x1` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__volume_flags__0x7fff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__volume_flags__0xfffe` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+- `exfat__volume_flags__0xffff` **MOUNTED_OPS** - 18 operations completed, no kernel complaint
+
+full table: reports/exfat-ops/results.tsv
