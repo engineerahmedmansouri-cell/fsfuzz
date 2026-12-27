@@ -45,16 +45,28 @@ jobs:
           make olddefconfig
           echo "--- config that matters ---"
           grep -E '^CONFIG_(ANDROID_BINDER_IPC|ANDROID_BINDERFS|KASAN|PROVE_LOCKING|DEBUG_LIST|PREEMPT)=' .config
+          # A run without the driver in the image is worthless; fail here, not
+          # 20 minutes later inside QEMU.
+          for sym in ANDROID_BINDER_IPC ANDROID_BINDERFS KASAN PROVE_LOCKING DEBUG_LIST; do
+            if ! grep -q "^CONFIG_${sym}=y" .config; then
+              echo "MISSING CONFIG_${sym} in .config"
+              grep "^CONFIG_${sym}" .config || echo "(symbol not present at all)"
+              exit 1
+            fi
+          done
           make -j"$(nproc)" bzImage
 
       - name: Build exerciser and initramfs
         run: |
           set -e
-          gcc -O2 -static -o binder_exerciser binder-prio/binder_exerciser.c
+          # binder_uapi.h must sit next to binder_exerciser.c: the exerciser
+          # compiles against the driver's real ABI header, not hand-written
+          # constants.
+          gcc -O2 -static -Wall -Wextra -o binder_exerciser binder_exerciser.c
           rm -rf ird && mkdir -p ird/bin ird/proc ird/sys ird/dev ird/tmp
           cp /bin/busybox ird/bin/busybox
           cp binder_exerciser ird/binder_exerciser
-          cp binder-prio/binder-init ird/init
+          cp binder-init ird/init
           chmod +x ird/init ird/binder_exerciser
           ( cd ird && find . | cpio -o -H newc --quiet | gzip -9 ) > initramfs.cpio.gz
 
@@ -66,6 +78,10 @@ jobs:
             -append "console=ttyS0 rdinit=/init loglevel=8 panic=1 oops=panic" \
             -nographic -monitor none > dmesg-binder.log 2>&1
           echo "qemu exit: $?"
+          echo "--- guest diagnostics (head) ---"
+          head -80 dmesg-binder.log
+          echo "--- did it reach the surface ---"
+          grep -E "SURFACE_NOT_REACHED|^SUMMARY |^VERDICT |===EXERCISER rc=" dmesg-binder.log
           echo "--- verdict ---"
           grep -E "KASAN|BUG:|WARNING:|possible circular|inconsistent lock state|INFO: task hung" dmesg-binder.log | head -40
           echo "--- tail ---"
