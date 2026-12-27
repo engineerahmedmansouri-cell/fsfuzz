@@ -1,5 +1,7 @@
 # binder priority-inheritance exerciser
 
+The current harness lives at the repository root (`binder_exerciser.c`, `binder-init`, and `binder_uapi.h`); this README describes the earlier version.
+
 The C binder in the Android common kernel is no longer in mainline (upstream
 moved to the Rust binder in drivers/android/binder/), so the code every Android
 device runs is outside upstream fuzzing. The Android-only delta against v6.12
