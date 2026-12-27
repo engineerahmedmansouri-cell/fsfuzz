@@ -250,9 +250,10 @@ static void set_prio(unsigned int seed)
 /* Single-threaded per process, so these are plain file scope state. */
 static int awaiting_nested;
 static binder_uintptr_t outer_buf;
+static time_t nested_deadline;
 
 static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_server,
-			unsigned int *seed)
+			unsigned int *seed, int *got_reply)
 {
 	uint8_t *p = rbuf, *endp = rbuf + consumed;
 
@@ -283,6 +284,7 @@ static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_se
 					if (fbo && fbo->hdr.type == BINDER_TYPE_HANDLE) {
 						awaiting_nested = 1;
 						outer_buf = tr->data.ptr.buffer;
+						nested_deadline = time(NULL) + 5;
 						__sync_fetch_and_add(&sh->nested, 1);
 						send_txn(fd, fbo->handle, 1, 0, 0);
 						(*seed)++;
@@ -295,6 +297,8 @@ static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_se
 					free_buffer(fd, tr->data.ptr.buffer);
 			} else {
 				__sync_fetch_and_add(&sh->reply, 1);
+				if (got_reply)
+					*got_reply = 1;
 				if (tr->data.ptr.buffer)
 					free_buffer(fd, tr->data.ptr.buffer);
 				if (awaiting_nested) {
@@ -314,6 +318,8 @@ static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_se
 		} else if (cmd == BR_FAILED_REPLY || cmd == BR_DEAD_REPLY) {
 			__sync_fetch_and_add(&sh->failed, 1);
 			__sync_fetch_and_add(&sh->err, 1);
+			if (got_reply)
+				*got_reply = 1;
 		} else if (cmd == BR_INCREFS || cmd == BR_ACQUIRE ||
 			   cmd == BR_RELEASE || cmd == BR_DECREFS) {
 			p += sizeof(struct binder_ptr_cookie);
@@ -364,11 +370,23 @@ static void run_server(int fd, int seconds)
 	while (time(NULL) < end) {
 		binder_size_t consumed = 0;
 
+		/* A nested call that never comes back must not freeze every later
+		 * one: abandon it and keep serving.
+		 */
+		if (awaiting_nested && time(NULL) > nested_deadline) {
+			printf("DIAG server: nested reply timed out, abandoning it\n");
+			awaiting_nested = 0;
+			if (outer_buf) {
+				free_buffer(fd, outer_buf);
+				outer_buf = 0;
+			}
+			__sync_fetch_and_add(&sh->err, 1);
+		}
 		if (!readable(fd))
 			continue;
 		if (binder_read(fd, rbuf, &consumed) != 0)
 			continue;
-		handle_read(fd, rbuf, consumed, 1, &seed);
+		handle_read(fd, rbuf, consumed, 1, &seed, NULL);
 		if (time(NULL) >= next_report) {
 			progress("server");
 			next_report = time(NULL) + 15;
@@ -384,19 +402,43 @@ static void run_client(int fd, int id, int seconds)
 	unsigned int seed = id * 7919 + 1;
 
 	while (time(NULL) < end) {
-		binder_size_t consumed = 0;
+		int got_reply = 0;
+		time_t wait_until;
 
 		set_prio(seed++);
-		send_txn(fd, 0, (uint32_t)seed, 0, 0x2000 + (seed & 0xff));
+		if (send_txn(fd, 0, (uint32_t)seed, 0, 0x2000 + (seed & 0xff)) != 0)
+			continue;
+		/* One sync transaction outstanding per thread, always.  A thread
+		 * that sends a second sync transaction while the first is still on
+		 * its transaction_stack gets -EPROTO "bad transaction stack", and
+		 * one that sends while a transaction sits at the head of its todo
+		 * list gets -EPROTO "new transaction not allowed".  Both were
+		 * firing constantly: a read can be satisfied by a oneway's
+		 * TRANSACTION_COMPLETE or a ref notification instead of the reply,
+		 * so the previous transaction was still outstanding when the next
+		 * one went out.  Waiting for the reply fixes both.
+		 */
+		wait_until = time(NULL) + 5;
+		while (!got_reply && time(NULL) < wait_until && time(NULL) < end) {
+			binder_size_t consumed = 0;
+
+			if (!readable(fd))
+				continue;
+			if (binder_read(fd, rbuf, &consumed) != 0) {
+				__sync_fetch_and_add(&sh->err, 1);
+				continue;
+			}
+			handle_read(fd, rbuf, consumed, 0, &seed, &got_reply);
+		}
+		if (!got_reply) {
+			/* Stack state is unknown; spraying more transactions would
+			 * only add rejected traffic to the log.
+			 */
+			printf("DIAG client %d: no reply within 5s, stopping\n", id);
+			break;
+		}
 		if ((seed & 3) == 0)
 			send_txn(fd, 0, (uint32_t)seed, 1, 0);
-		if (!readable(fd))
-			continue;
-		if (binder_read(fd, rbuf, &consumed) != 0) {
-			__sync_fetch_and_add(&sh->err, 1);
-			continue;
-		}
-		handle_read(fd, rbuf, consumed, 0, &seed);
 		if (time(NULL) >= next_report) {
 			progress("client");
 			next_report = time(NULL) + 15;
