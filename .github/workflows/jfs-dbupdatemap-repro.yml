@@ -1,0 +1,78 @@
+# Build a kernel with JFS + DEBUG_LIST, boot it in QEMU under TCG and run the
+# syzbot reproducer for "BUG: corrupted list in dbUpdatePMap".
+# Two variants run in parallel: control (mainline) and patched.
+# Result is the pair of dmesg captures: the control must show the BUG, the
+# patched build must finish clean.
+name: jfs-dbUpdatePMap-repro
+on:
+  workflow_dispatch:
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control, patched]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build and boot dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison bc libelf-dev \
+            libssl-dev dwarves qemu-system-x86 busybox-static cpio
+
+      - name: Build kernel (${{ matrix.variant }})
+        run: |
+          set -e
+          git clone --depth 1 https://github.com/torvalds/linux.git linux
+          cd linux
+          git rev-parse HEAD > ../kernel-sha.txt
+          make defconfig
+          ./scripts/config -e JFS_FS -e DEBUG_LIST -e BLK_DEV_LOOP \
+            -e VIRTIO -e VIRTIO_PCI -e VIRTIO_BLK -e DEVTMPFS -e DEVTMPFS_MOUNT \
+            -e SERIAL_8250 -e SERIAL_8250_CONSOLE -e TMPFS
+          make olddefconfig
+          if [ "${{ matrix.variant }}" = "patched" ]; then
+            git apply --verbose ../jfs-dbupdatemap/0001-jfs-dbUpdatePMap-list-state.patch
+          fi
+          make -j"$(nproc)" bzImage
+          grep -E '^CONFIG_(JFS_FS|DEBUG_LIST|BLK_DEV_LOOP)=' .config
+
+      - name: Build reproducer and initramfs
+        run: |
+          set -e
+          gcc -O2 -static -o repro jfs-dbupdatemap/jfs-repro.c || gcc -O2 -o repro jfs-dbupdatemap/jfs-repro.c
+          rm -rf ird && mkdir -p ird/bin ird/proc ird/sys ird/dev ird/tmp
+          cp /bin/busybox ird/bin/busybox
+          cp repro ird/repro
+          cp jfs-dbupdatemap/repro-init ird/init
+          chmod +x ird/init ird/repro
+          ( cd ird && find . | cpio -o -H newc --quiet | gzip -9 ) > initramfs.cpio.gz
+          ls -l initramfs.cpio.gz repro
+
+      - name: Boot and run the reproducer
+        run: |
+          set +e
+          timeout 600 qemu-system-x86_64 -m 2048 -smp 2 -no-reboot \
+            -kernel linux/arch/x86/boot/bzImage -initrd initramfs.cpio.gz \
+            -append "console=ttyS0 rdinit=/init loglevel=8 panic=1 oops=panic" \
+            -nographic -monitor none > dmesg-${{ matrix.variant }}.log 2>&1
+          echo "qemu exit: $?"
+          echo "--- verdict ---"
+          if grep -qE 'corrupted list|list_add double add|Kernel panic' dmesg-${{ matrix.variant }}.log; then
+            echo "FIRED"
+          elif grep -q 'Reproducer finished' dmesg-${{ matrix.variant }}.log; then
+            echo "CLEAN"
+          else
+            echo "INCONCLUSIVE"
+          fi
+          tail -40 dmesg-${{ matrix.variant }}.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dmesg-${{ matrix.variant }}
+          path: |
+            dmesg-${{ matrix.variant }}.log
+            kernel-sha.txt

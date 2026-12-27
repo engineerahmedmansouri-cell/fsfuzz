@@ -1,0 +1,66 @@
+From: Ahmed Al-Mansouri <engineerahmedmansouri@gmail.com>
+To: jfs-discussion@lists.sourceforge.net
+Cc: Dave Kleikamp <dave.kleikamp@oracle.com>, syzbot+7773ed6e5dfbfb0c202a@syzkaller.appspotmail.com
+Subject: [PATCH] jfs: check the sync list instead of lsn in dbUpdatePMap
+
+syzbot reports a double list_add in dbUpdatePMap():
+
+  BUG: corrupted list in dbUpdatePMap
+  list_add double add: new=ffff888020396898, prev=..., next=...
+  dbUpdatePMap
+  txAllocPMap
+  txUpdateMap
+  jfs_lazycommit
+
+dbUpdatePMap() decides whether a dmap metapage is already on a
+transaction's sync list by testing mp->lsn.  That test is not reliable:
+mp->lsn is only set when a page-lock of the transaction is logged, and
+the branch below sets it to tblk->lsn, which is still zero for a
+transaction that logged no page of its own -- a symlink with a target
+longer than the inline threshold does it, because the lock merge leaves
+only a UFO tlock, which takes the "write record only" path in lmLog()
+and never updates tblk->lsn.
+
+The first dbUpdatePMap() call for the dmap page therefore links the
+metapage while leaving mp->lsn at zero.  txUpdateMap() reaches
+dbUpdatePMap() again for the same page from txAllocPMap() for the inode
+extent, sees mp->lsn == 0, takes the else branch and calls
+list_add(&mp->synclist, &tblk->synclist) on a node that is already
+linked, which trips the list debug check.
+
+The list itself says whether the metapage is linked, so test that.  The
+synclist is initialised in alloc_metapage() and left empty by
+list_del_init(), so list_empty() answers the question the lsn test was
+standing in for.  With the metapage already linked the second call only
+recomputes lsn and clsn and moves the node after the tblock, which is
+what the lsn branch already does.
+
+diUpdatePMap() has the same test; it is left alone here because its
+branch asserts mp->clsn, and a metapage linked with lsn zero has not set
+clsn yet.
+
+Reported-by: syzbot+7773ed6e5dfbfb0c202a@syzkaller.appspotmail.com
+Link: https://syzkaller.appspot.com/bug?extid=7773ed6e5dfbfb0c202a
+Signed-off-by: Ahmed Al-Mansouri <engineerahmedmansouri@gmail.com>
+---
+ fs/jfs/jfs_dmap.c | 7 +++++++
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/fs/jfs/jfs_dmap.c b/fs/jfs/jfs_dmap.c
+--- a/fs/jfs/jfs_dmap.c
++++ b/fs/jfs/jfs_dmap.c
+@@ -640,6 +640,12 @@ int dbUpdatePMap(struct inode *ipbmap, int free, s64 blkno, s64 nblocks,
+ 		lastlblkno = lblkno;
+ 
+ 		LOGSYNC_LOCK(log, flags);
+-		if (mp->lsn != 0) {
++		/*
++		 * mp->lsn is zero for a metapage that was linked by a
++		 * transaction which logged no page of its own, so it
++		 * cannot tell whether the metapage is on the list.
++		 * The list itself can.
++		 */
++		if (!list_empty(&mp->synclist)) {
+ 			/* inherit older/smaller lsn */
+ 			logdiff(diffp, mp->lsn, log);
+ 			if (difft < diffp) {
