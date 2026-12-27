@@ -23,7 +23,7 @@
  * SUMMARY and a VERDICT and exits.  A run must never be stopped by the
  * QEMU timeout, because a timed-out run tells us nothing.
  *
- * Usage: binder_exerciser [seconds] [clients] [server_threads]
+ * Usage: binder_exerciser [seconds] [clients] [server_threads] [threads_per_client]
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -450,7 +450,7 @@ static void run_client(int fd, int id, int seconds)
 		 * so the previous transaction was still outstanding when the next
 		 * one went out.  Waiting for the reply fixes both.
 		 */
-		wait_until = time(NULL) + 5;
+		wait_until = time(NULL) + 10;
 		while (!got_reply && time(NULL) < wait_until && time(NULL) < end) {
 			binder_size_t consumed = 0;
 
@@ -466,7 +466,7 @@ static void run_client(int fd, int id, int seconds)
 			/* Stack state is unknown; spraying more transactions would
 			 * only add rejected traffic to the log.
 			 */
-			printf("DIAG client %d: no reply within 5s, stopping\n", id);
+			printf("DIAG client %d: no reply within 10s, stopping\n", id);
 			break;
 		}
 		if ((seed & 3) == 0)
@@ -476,7 +476,20 @@ static void run_client(int fd, int id, int seconds)
 			next_report = time(NULL) + 15;
 		}
 	}
-	close(fd);
+}
+
+struct cli_arg {
+	int fd;
+	int id;
+	int seconds;
+};
+
+static void *client_thread(void *arg)
+{
+	struct cli_arg *a = arg;
+
+	run_client(a->fd, a->id, a->seconds);
+	return NULL;
 }
 
 int main(int argc, char **argv)
@@ -484,6 +497,7 @@ int main(int argc, char **argv)
 	int seconds = argc > 1 ? atoi(argv[1]) : 90;
 	int nclients = argc > 2 ? atoi(argv[2]) : 12;
 	int nservers = argc > 3 ? atoi(argv[3]) : 1;
+	int nthreads = argc > 4 ? atoi(argv[4]) : 4;
 	pid_t pids[32];
 	int npids = 0;
 	int fd_srv, i;
@@ -499,6 +513,10 @@ int main(int argc, char **argv)
 		nservers = 1;
 	if (nservers > 8)
 		nservers = 8;
+	if (nthreads < 1)
+		nthreads = 1;
+	if (nthreads > 8)
+		nthreads = 8;
 
 	sh = mmap(NULL, sizeof(*sh), PROT_READ | PROT_WRITE,
 		  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -543,10 +561,28 @@ int main(int argc, char **argv)
 		}
 		if (pid == 0) {
 			int fd = binder_open();
+			pthread_t th[8];
+			struct cli_arg a[8];
+			int t, started = 0;
 
 			if (fd < 0)
 				_exit(2);
-			run_client(fd, i + 1, seconds);
+			/* Several threads on one fd: one binder_proc with several
+			 * binder_threads, each with its own outstanding sync
+			 * transaction, so the server has more than one callback in
+			 * flight into the same process at once.
+			 */
+			for (t = 0; t < nthreads; t++) {
+				a[t].fd = fd;
+				a[t].id = (i + 1) * 100 + t + 1;
+				a[t].seconds = seconds;
+				if (pthread_create(&th[t], NULL, client_thread, &a[t]) != 0)
+					break;
+				started++;
+			}
+			for (t = 0; t < started; t++)
+				pthread_join(th[t], NULL);
+			close(fd);
 			fflush(stdout);
 			_exit(0);
 		}
@@ -556,8 +592,8 @@ int main(int argc, char **argv)
 		printf("SURFACE_NOT_REACHED: no client process could be started\n");
 		return 2;
 	}
-	printf("DIAG %d client processes started, %d server threads, %d seconds\n",
-	       npids, nservers, seconds);
+	printf("DIAG %d client processes x %d threads, %d server threads, %d seconds\n",
+	       npids, nthreads, nservers, seconds);
 	fflush(stdout);
 
 	/* One server thread can only ever have one nested call outstanding,
