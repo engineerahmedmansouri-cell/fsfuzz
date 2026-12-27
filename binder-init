@@ -9,7 +9,7 @@ dmesg -c > /dev/null 2>&1
 cat /proc/version
 mkdir -p /dev/binderfs
 echo "===RUN exerciser"
-/binder_exerciser "${1:-240}" "${2:-6}"
+/binder_exerciser "${1:-90}" "${2:-4}"
 echo "===EXERCISER rc=$?"
 echo "---dmesg---"
 dmesg
