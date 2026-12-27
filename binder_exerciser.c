@@ -23,12 +23,13 @@
  * SUMMARY and a VERDICT and exits.  A run must never be stopped by the
  * QEMU timeout, because a timed-out run tells us nothing.
  *
- * Usage: binder_exerciser [seconds] [clients]
+ * Usage: binder_exerciser [seconds] [clients] [server_threads]
  */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdint.h>
@@ -123,7 +124,7 @@ static void binderfs_create_device(void)
 }
 
 struct shared_counters {
-	unsigned long txn, reply, nested, err, failed;
+	unsigned long txn, reply, nested, err, failed, oneway;
 };
 
 static struct shared_counters *sh;
@@ -247,10 +248,12 @@ static void set_prio(unsigned int seed)
 		setpriority(PRIO_PROCESS, 0, (int)(seed % 39) - 20);
 }
 
-/* Single-threaded per process, so these are plain file scope state. */
-static int awaiting_nested;
-static binder_uintptr_t outer_buf;
-static time_t nested_deadline;
+/* Per thread: every binder thread has its own transaction stack, so this
+ * state must not be shared between threads of one process.
+ */
+static __thread int awaiting_nested;
+static __thread binder_uintptr_t outer_buf;
+static __thread time_t nested_deadline;
 
 static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_server,
 			unsigned int *seed, int *got_reply)
@@ -275,6 +278,22 @@ static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_se
 			p += sizeof(*tr);
 			if (cmd == BR_TRANSACTION) {
 				__sync_fetch_and_add(&sh->txn, 1);
+				if (tr->flags & TF_ONE_WAY) {
+					/* An asynchronous transaction has no reply.
+					 * BC_REPLY against one is refused with -EPROTO
+					 * "got reply transaction with no transaction
+					 * stack" (binder.c:3336/3340) when the stack is
+					 * empty, and worse, when the stack is not empty
+					 * it replies to whatever transaction is on top
+					 * and pops it.  That was the last EPROTO in the
+					 * log: our own bug, not the driver's.
+					 */
+					__sync_fetch_and_add(&sh->oneway, 1);
+					if (tr->data.ptr.buffer)
+						free_buffer(fd, tr->data.ptr.buffer);
+					(*seed)++;
+					continue;
+				}
 				if (is_server && !awaiting_nested && (*seed & 1) &&
 				    tr->offsets_size >= sizeof(binder_size_t) &&
 				    tr->data_size >= sizeof(struct flat_binder_object)) {
@@ -329,8 +348,8 @@ static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_se
 
 static void progress(const char *who)
 {
-	printf("PROGRESS %s txn=%lu reply=%lu nested=%lu err=%lu failed=%lu\n",
-	       who, sh->txn, sh->reply, sh->nested, sh->err, sh->failed);
+	printf("PROGRESS %s txn=%lu reply=%lu nested=%lu err=%lu failed=%lu oneway=%lu\n",
+	       who, sh->txn, sh->reply, sh->nested, sh->err, sh->failed, sh->oneway);
 	fflush(stdout);
 }
 
@@ -360,12 +379,11 @@ static int binder_read(int fd, uint8_t *rbuf, binder_size_t *consumed)
 	return 0;
 }
 
-static void run_server(int fd, int seconds)
+static void run_server(int fd, int seconds, unsigned int seed)
 {
 	uint8_t rbuf[RX_SIZE];
 	time_t end = time(NULL) + seconds;
 	time_t next_report = time(NULL) + 15;
-	unsigned int seed = 1;
 
 	while (time(NULL) < end) {
 		binder_size_t consumed = 0;
@@ -392,6 +410,20 @@ static void run_server(int fd, int seconds)
 			next_report = time(NULL) + 15;
 		}
 	}
+}
+
+struct srv_arg {
+	int fd;
+	int seconds;
+	unsigned int seed;
+};
+
+static void *server_thread(void *arg)
+{
+	struct srv_arg *a = arg;
+
+	run_server(a->fd, a->seconds, a->seed);
+	return NULL;
 }
 
 static void run_client(int fd, int id, int seconds)
@@ -450,18 +482,23 @@ static void run_client(int fd, int id, int seconds)
 int main(int argc, char **argv)
 {
 	int seconds = argc > 1 ? atoi(argv[1]) : 90;
-	int nclients = argc > 2 ? atoi(argv[2]) : 4;
-	pid_t pids[16];
+	int nclients = argc > 2 ? atoi(argv[2]) : 12;
+	int nservers = argc > 3 ? atoi(argv[3]) : 1;
+	pid_t pids[32];
 	int npids = 0;
 	int fd_srv, i;
 	int32_t zero = 0;
 	uint32_t enter = BC_ENTER_LOOPER;
 	time_t reap_deadline;
 
-	if (nclients > 16)
-		nclients = 16;
+	if (nclients > 32)
+		nclients = 32;
 	if (nclients < 1)
 		nclients = 1;
+	if (nservers < 1)
+		nservers = 1;
+	if (nservers > 8)
+		nservers = 8;
 
 	sh = mmap(NULL, sizeof(*sh), PROT_READ | PROT_WRITE,
 		  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -519,10 +556,37 @@ int main(int argc, char **argv)
 		printf("SURFACE_NOT_REACHED: no client process could be started\n");
 		return 2;
 	}
-	printf("DIAG %d client processes started, %d seconds\n", npids, seconds);
+	printf("DIAG %d client processes started, %d server threads, %d seconds\n",
+	       npids, nservers, seconds);
 	fflush(stdout);
 
-	run_server(fd_srv, seconds);
+	/* One server thread can only ever have one nested call outstanding,
+	 * because it waits for each nested reply before it serves the next
+	 * transaction.  That makes the PENDING/ABORT window unreachable by
+	 * construction.  With two or more server threads, two nested calls can
+	 * be in flight at once and a client thread that is mid-reply can be
+	 * hit by a second one, which is the only way into that path.
+	 */
+	if (nservers == 1) {
+		run_server(fd_srv, seconds, 1);
+	} else {
+		pthread_t th[8];
+		struct srv_arg args[8];
+		int started = 0;
+
+		for (i = 0; i < nservers; i++) {
+			args[i].fd = fd_srv;
+			args[i].seconds = seconds;
+			args[i].seed = (unsigned int)(i + 1);
+			if (pthread_create(&th[i], NULL, server_thread, &args[i]) != 0) {
+				printf("DIAG server thread %d failed\n", i);
+				break;
+			}
+			started++;
+		}
+		for (i = 0; i < started; i++)
+			pthread_join(th[i], NULL);
+	}
 
 	/* Bounded reap: never let a stuck child hold the verdict hostage. */
 	reap_deadline = time(NULL) + 10;
@@ -549,8 +613,8 @@ int main(int argc, char **argv)
 		}
 	}
 
-	printf("SUMMARY txn=%lu reply=%lu nested=%lu err=%lu failed=%lu\n",
-	       sh->txn, sh->reply, sh->nested, sh->err, sh->failed);
+	printf("SUMMARY txn=%lu reply=%lu nested=%lu err=%lu failed=%lu oneway=%lu\n",
+	       sh->txn, sh->reply, sh->nested, sh->err, sh->failed, sh->oneway);
 	if (!sh->txn) {
 		printf("VERDICT: nothing reached the driver, this run proves nothing\n");
 		return 3;
