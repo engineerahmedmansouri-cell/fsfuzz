@@ -80,26 +80,17 @@ jobs:
           echo "qemu exit: $?"
           echo "--- guest diagnostics (head) ---"
           head -80 dmesg-binder.log
-          echo "--- did it reach the surface ---"
-          grep -E "SURFACE_NOT_REACHED|^SUMMARY |^VERDICT |===EXERCISER rc=" dmesg-binder.log
           echo "--- verdict ---"
           grep -E "KASAN|BUG:|WARNING:|possible circular|inconsistent lock state|INFO: task hung" dmesg-binder.log | head -40
           echo "--- tail ---"
           tail -30 dmesg-binder.log
-          verdict="$(grep -E '^VERDICT: ' dmesg-binder.log | tail -n 1 || true)"
-          if [ -z "$verdict" ]; then
-            verdict="VERDICT: missing (no verdict line emitted)"
+          echo "--- did it reach the surface ---"
+          grep -E "SURFACE_NOT_REACHED|^SUMMARY |^VERDICT: |===EXERCISER rc=" dmesg-binder.log | tee verdict.txt
+          { echo "## binder verdict"; echo '```'; cat verdict.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if ! grep -q "^VERDICT: surface reached" verdict.txt; then
+            echo "::error::the exerciser did not report reaching the driver; this run proves nothing"
+            exit 1
           fi
-          printf '%s\n' "$verdict" >> "$GITHUB_STEP_SUMMARY"
-          case "$verdict" in
-            "VERDICT: transactions ran but the nested callback path did not" | \
-            "VERDICT: surface reached, nested path exercised")
-              ;;
-            *)
-              echo "Binder surface was not confirmed; failing this workflow run." >&2
-              exit 1
-              ;;
-          esac
 
       - uses: actions/upload-artifact@v4
         if: always()
