@@ -30,7 +30,10 @@ jobs:
           cd linux
           git rev-parse HEAD > ../kernel-sha.txt
           make defconfig
-          ./scripts/config -e JFS_FS -e DEBUG_LIST -e BLK_DEV_LOOP \
+          # syzbot found this bug on a PREEMPT_RT kernel; jfsCommit/jfs_lazycommit
+          # scheduling is what makes the double add happen.
+          ./scripts/config -e EXPERT -e PREEMPT_RT -e JFS_DEBUG -e DEBUG_KERNEL \
+            -e DEBUG_LIST -e JFS_FS -e BLK_DEV_LOOP \
             -e VIRTIO -e VIRTIO_PCI -e VIRTIO_BLK -e DEVTMPFS -e DEVTMPFS_MOUNT \
             -e SERIAL_8250 -e SERIAL_8250_CONSOLE -e TMPFS
           make olddefconfig
@@ -38,17 +41,26 @@ jobs:
             git apply --verbose ../jfs-dbupdatemap/0001-jfs-dbUpdatePMap-list-state.patch
           fi
           make -j"$(nproc)" bzImage
-          grep -E '^CONFIG_(JFS_FS|DEBUG_LIST|BLK_DEV_LOOP)=' .config
+          echo "--- config that matters ---"
+          grep -E '^CONFIG_(JFS_FS|JFS_DEBUG|DEBUG_LIST|PREEMPT_RT|PREEMPT|SMP|DEBUG_KERNEL|BLK_DEV_LOOP)=' .config
 
       - name: Build reproducer and initramfs
         run: |
           set -e
           gcc -O2 -static -o repro jfs-dbupdatemap/jfs-repro.c || gcc -O2 -o repro jfs-dbupdatemap/jfs-repro.c
+          # same logic, longer waits: the syzbot crash happened after ~20 min of
+          # fuzzing, so the commit thread needs time to land the second
+          # dbUpdatePMap() call on an RT kernel under TCG.
+          sed -e 's/usleep(500000);/usleep(3000000);/' -e 's/^\([[:space:]]*\)sleep(3);/\1sleep(10);/' \
+            jfs-dbupdatemap/jfs-repro.c > jfs-repro-slow.c
+          grep -n 'usleep\|sleep(' jfs-repro-slow.c | head
+          gcc -O2 -static -o repro-slow jfs-repro-slow.c || gcc -O2 -o repro-slow jfs-repro-slow.c
           rm -rf ird && mkdir -p ird/bin ird/proc ird/sys ird/dev ird/tmp
           cp /bin/busybox ird/bin/busybox
           cp repro ird/repro
+          cp repro-slow ird/repro-slow
           cp jfs-dbupdatemap/repro-init ird/init
-          chmod +x ird/init ird/repro
+          chmod +x ird/init ird/repro ird/repro-slow
           ( cd ird && find . | cpio -o -H newc --quiet | gzip -9 ) > initramfs.cpio.gz
           ls -l initramfs.cpio.gz repro
 
