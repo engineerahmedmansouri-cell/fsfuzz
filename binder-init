@@ -1,0 +1,17 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+echo "===BEGIN"
+dmesg -n 8
+dmesg -c > /dev/null 2>&1
+cat /proc/version
+mkdir -p /dev/binderfs
+echo "===RUN exerciser"
+/binder_exerciser "${1:-240}" "${2:-6}"
+echo "===EXERCISER rc=$?"
+echo "---dmesg---"
+dmesg
+echo "===END"
+poweroff -f
