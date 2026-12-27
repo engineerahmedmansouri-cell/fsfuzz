@@ -1,0 +1,165 @@
+name: xfs-bb_crc-kmsan-verify
+
+# Builds a KMSAN kernel with XFS, boots it in QEMU with the syzbot C reproducer
+# as init, and runs the whole thing twice: once on unmodified mainline
+# ("control") and once with patches/*.patch applied ("patched").
+#
+# Expected result:
+#   control -> console contains "KMSAN: kernel-infoleak"
+#   patched -> console contains no KMSAN report
+#
+# KMSAN is clang-only, so every kernel make invocation uses LLVM=1.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/xfs-kmsan-verify.yml'
+      - 'xfs-infoleak/patches/**'
+      - 'xfs-infoleak/repro/**'
+
+env:
+  # Commit the syzbot bug was reported against (bug?extid=424772d09f97061d5ad4).
+  # Override with a tag such as v6.18 if the SHA is not fetchable.
+  LINUX_REPO: https://github.com/torvalds/linux.git
+  LINUX_REF: 204d9a62039b
+  PATCH_FILE: xfs-infoleak/patches/0001-xfs-zero-bb_crc.patch
+  BOOT_TIMEOUT: 1500
+
+jobs:
+  verify:
+    name: KMSAN ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control, patched]
+
+    steps:
+      - name: Check out harness
+        uses: actions/checkout@v4
+
+      - name: Install build and boot dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm libelf-dev libssl-dev bc flex bison cpio busybox-static \
+            gcc make git qemu-system-x86 zstd
+
+      - name: Fetch Linux at the reported commit
+        run: |
+          git init linux
+          cd linux
+          git remote add origin "$LINUX_REPO"
+          git fetch --depth 1 origin "$LINUX_REF"
+          git checkout --detach FETCH_HEAD
+          git log -1 --oneline
+
+      - name: Apply patch (patched leg only)
+        if: matrix.variant == 'patched'
+        run: |
+          cd linux
+          git apply --verbose "../$PATCH_FILE"
+          git diff --stat
+
+      - name: Configure KMSAN + XFS kernel
+        run: |
+          cd linux
+          make LLVM=1 defconfig
+          # KMSAN needs debug info for usable reports, and XFS must be built in
+          # because the initramfs does not load modules.
+          scripts/config \
+            --enable KMSAN \
+            --enable DEBUG_INFO \
+            --enable DEBUG_INFO_DWARF5 \
+            --enable STACKTRACE \
+            --enable STACKDEPOT \
+            --set-val FRAME_WARN 0 \
+            --enable XFS_FS \
+            --enable XFS_DEBUG \
+            --enable BLK_DEV_LOOP \
+            --enable DEVTMPFS \
+            --enable DEVTMPFS_MOUNT \
+            --enable BLK_DEV_INITRD \
+            --enable RD_GZIP \
+            --enable SERIAL_8250 \
+            --enable SERIAL_8250_CONSOLE \
+            --disable MODULES \
+            --disable RANDOMIZE_BASE \
+            --disable KASAN
+          make LLVM=1 olddefconfig
+          grep -E 'CONFIG_(KMSAN|XFS_FS|BLK_DEV_LOOP|DEVTMPFS)=' .config
+
+      - name: Build kernel
+        run: |
+          cd linux
+          make LLVM=1 -j"$(nproc)" bzImage 2>&1 | tail -40
+
+      - name: Build initramfs with the reproducer as init
+        run: |
+          set -e
+          mkdir -p rootfs/bin rootfs/dev rootfs/proc rootfs/sys rootfs/tmp
+          cp /usr/bin/busybox rootfs/bin/busybox
+          for applet in sh mount umount sleep dmesg poweroff cat echo grep; do
+            ln -sf busybox "rootfs/bin/$applet"
+          done
+          gcc -static -O2 -w -o rootfs/repro xfs-infoleak/repro/repro.c
+          cat > rootfs/init <<'INIT'
+          #!/bin/sh
+          mount -t proc proc /proc
+          mount -t sysfs sysfs /sys
+          mount -t devtmpfs dev /dev 2>/dev/null || true
+          mkdir -p /tmp
+          echo "=== REPRO START ==="
+          /repro
+          echo "=== REPRO EXIT $? ==="
+          sleep 2
+          echo "=== BOOT DONE ==="
+          poweroff -f
+          INIT
+          chmod +x rootfs/init
+          ( cd rootfs && find . | cpio -o -H newc --quiet | gzip -9 ) > initramfs.cpio.gz
+          ls -l initramfs.cpio.gz rootfs/repro
+
+      - name: Boot in QEMU and capture the console
+        run: |
+          set +e
+          timeout "$BOOT_TIMEOUT" qemu-system-x86_64 \
+            -m 3072 -smp 2 -cpu max \
+            -kernel linux/arch/x86/boot/bzImage \
+            -initrd initramfs.cpio.gz \
+            -append "console=ttyS0 panic=-1 loglevel=7" \
+            -nographic -no-reboot -monitor none \
+            > "console-${{ matrix.variant }}.log" 2>&1
+          echo "qemu exit: $?"
+          echo "--- boot markers ---"
+          grep -E "REPRO START|REPRO EXIT|BOOT DONE" "console-${{ matrix.variant }}.log" || true
+          echo "--- KMSAN hits ---"
+          grep -c "KMSAN: kernel-infoleak" "console-${{ matrix.variant }}.log" || true
+          echo "--- tail ---"
+          tail -40 "console-${{ matrix.variant }}.log"
+
+      - name: Assert the expected outcome
+        run: |
+          set -e
+          LOG="console-${{ matrix.variant }}.log"
+          test -s "$LOG"
+          grep -q "REPRO START" "$LOG" || { echo "reproducer never ran"; exit 1; }
+          if [ "${{ matrix.variant }}" = "control" ]; then
+            grep -q "KMSAN: kernel-infoleak" "$LOG" || { echo "control run did not reproduce the infoleak"; exit 1; }
+            echo "control: infoleak reproduced"
+          else
+            if grep -q "KMSAN: kernel-infoleak" "$LOG"; then
+              echo "patched run still leaks"; exit 1
+            fi
+            echo "patched: no infoleak"
+          fi
+
+      - name: Upload console log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-${{ matrix.variant }}
+          path: console-${{ matrix.variant }}.log
+          if-no-files-found: warn

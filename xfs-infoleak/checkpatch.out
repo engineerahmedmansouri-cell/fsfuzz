@@ -1,0 +1,8 @@
+No typos will be found - file '/workspace/xfspatch/spelling.txt': No such file or directory
+No structs that should be const will be found - file '/workspace/xfspatch/const_structs.checkpatch': No such file or directory
+No additional type macros will be considered - file '/workspace/xfspatch/type_macros.checkpatch': No such file or directory
+total: 0 errors, 0 warnings, 14 lines checked
+
+patches/0001-xfs-zero-bb_crc.patch has no obvious style problems and is ready for submission.
+
+NOTE: Ignored message types: UNKNOWN_COMMIT_ID

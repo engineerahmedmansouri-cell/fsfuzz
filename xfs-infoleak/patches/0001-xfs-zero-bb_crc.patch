@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ahmed Al-Mansouri <engineerahmedmansouri@gmail.com>
+Date: Sun, 27 Dec 2026 16:05:00 +0200
+Subject: [PATCH] xfs: zero bb_crc when initializing a btree block header
+
+__xfs_btree_init_block() initializes every field of a CRC enabled btree
+block header except bb_crc.  The long form sets bb_blkno, bb_lsn,
+bb_uuid, bb_owner and bb_pad; the short form sets the same fields minus
+bb_pad.  bb_crc is left untouched.
+
+For a block that lives in a buffer this does not matter, because the
+write verifier recalculates the checksum: xfs_btree_fsblock_calc_crc()
+and xfs_btree_agblock_calc_crc() call xfs_buf_update_cksum() with
+XFS_BTREE_LBLOCK_CRC_OFF and XFS_BTREE_SBLOCK_CRC_OFF respectively.
+
+In-core btree roots are different.  ifp->if_broot is allocated by
+xfs_broot_realloc() and xfs_broot_alloc() with krealloc() and kmalloc()
+without __GFP_ZERO, and it never passes through a buffer verifier.
+xfs_inode_item_format_attr_fork() copies the root into the log verbatim,
+so whatever the slab held at that offset is written to the journal and
+from there to the block device, where userspace can read it back.
+
+KMSAN reports this as a kernel-infoleak in filemap_read when setxattr()
+converts an attribute fork from extents to btree format and the log is
+checkpointed.
+
+Zero the field, which is what a freshly formatted block holds anyway.
+Buffer backed blocks are unaffected because their CRC is recalculated on
+write.
+
+Reported-by: syzbot+424772d09f97061d5ad4@syzkaller.appspotmail.com
+Link: https://syzkaller.appspot.com/bug?extid=424772d09f97061d5ad4
+Fixes: ee1a47ab0e77 ("xfs: add support for large btree blocks")
+Signed-off-by: Ahmed Al-Mansouri <engineerahmedmansouri@gmail.com>
+---
+ fs/xfs/libxfs/xfs_btree.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/fs/xfs/libxfs/xfs_btree.c b/fs/xfs/libxfs/xfs_btree.c
+--- a/fs/xfs/libxfs/xfs_btree.c
++++ b/fs/xfs/libxfs/xfs_btree.c
+@@ -1256,6 +1256,7 @@
+ 			uuid_copy(&buf->bb_u.l.bb_uuid, &mp->m_sb.sb_meta_uuid);
+ 			buf->bb_u.l.bb_pad = 0;
+ 			buf->bb_u.l.bb_lsn = 0;
++			buf->bb_u.l.bb_crc = 0;
+ 		}
+ 	} else {
+ 		buf->bb_u.s.bb_leftsib = cpu_to_be32(NULLAGBLOCK);
+@@ -1266,6 +1267,7 @@
+ 			buf->bb_u.s.bb_owner = cpu_to_be32((__u32)owner);
+ 			uuid_copy(&buf->bb_u.s.bb_uuid, &mp->m_sb.sb_meta_uuid);
+ 			buf->bb_u.s.bb_lsn = 0;
++			buf->bb_u.s.bb_crc = 0;
+ 		}
+ 	}
+ }
