@@ -155,7 +155,7 @@ static int send_txn(int fd, uint32_t handle, uint32_t code, int oneway,
 		struct flat_binder_object *fbo = (struct flat_binder_object *)data;
 
 		fbo->hdr.type = BINDER_TYPE_BINDER;
-		fbo->flags = 0x7f;
+		fbo->flags = 0;
 		fbo->binder = obj;
 		fbo->cookie = obj;
 		offsets[0] = 0;
@@ -191,7 +191,7 @@ static int reply_txn(int fd, binder_uintptr_t obj)
 		struct flat_binder_object *fbo = (struct flat_binder_object *)data;
 
 		fbo->hdr.type = BINDER_TYPE_BINDER;
-		fbo->flags = 0x7f;
+		fbo->flags = 0;
 		fbo->binder = obj;
 		fbo->cookie = obj;
 		offsets[0] = 0;
