@@ -125,6 +125,7 @@ static void binderfs_create_device(void)
 
 struct shared_counters {
 	unsigned long txn, reply, nested, err, failed, oneway;
+	unsigned long sync_sent, async_sent, prio_unrestored;
 };
 
 static struct shared_counters *sh;
@@ -192,6 +193,13 @@ static int send_txn(int fd, uint32_t handle, uint32_t code, int oneway,
 			printf("DIAG BC_TRANSACTION write failed: %s\n", strerror(errno));
 		return -1;
 	}
+	/* Counted here so that client transactions and the server's nested
+	 * calls are counted by one rule, the same rule that counts deliveries.
+	 */
+	if (oneway)
+		__sync_fetch_and_add(&sh->async_sent, 1);
+	else
+		__sync_fetch_and_add(&sh->sync_sent, 1);
 	return 0;
 }
 
@@ -231,6 +239,10 @@ static int reply_txn(int fd, binder_uintptr_t obj)
 	return 0;
 }
 
+static __thread int want_policy = -1;
+static __thread int want_rtprio;
+static __thread int want_nice;
+
 static void set_prio(unsigned int seed)
 {
 	struct sched_param sp;
@@ -246,6 +258,60 @@ static void set_prio(unsigned int seed)
 	}
 	if (sched_setscheduler(0, policy, &sp) != 0)
 		setpriority(PRIO_PROCESS, 0, (int)(seed % 39) - 20);
+
+	/* Record where we actually ended up.  sched_setscheduler() with a fair
+	 * policy does not reset nice (measured: nice 5 survives
+	 * sched_setscheduler(SCHED_OTHER, {0})), so an expectation built from
+	 * what we asked for would drift and look like a driver fault.
+	 */
+	memset(&sp, 0, sizeof(sp));
+	want_policy = sched_getscheduler(0);
+	if (sched_getparam(0, &sp) != 0)
+		sp.sched_priority = 0;
+	want_rtprio = sp.sched_priority;
+	errno = 0;
+	{
+		int n = getpriority(PRIO_PROCESS, 0);
+
+		want_nice = (n == -1 && errno) ? 0 : n;
+	}
+}
+
+/* After a transaction completes the driver is supposed to put this thread
+ * back at the priority it had when the transaction arrived.  It deliberately
+ * does not do that in one case: if a nested transaction arrives while the
+ * thread is between setting BINDER_PRIO_PENDING and restoring, the driver
+ * sets BINDER_PRIO_ABORT and skips the restore so the thread runs at the new
+ * priority.  That is the pending/abort path, and a thread left at a priority
+ * we never asked for is the only user-visible trace of it.
+ */
+static void verify_prio(void)
+{
+	struct sched_param sp;
+	int pol = sched_getscheduler(0);
+
+	if (want_policy < 0)
+		return;
+	if (pol != want_policy) {
+		__sync_fetch_and_add(&sh->prio_unrestored, 1);
+		return;
+	}
+	if (pol == SCHED_FIFO || pol == SCHED_RR) {
+		memset(&sp, 0, sizeof(sp));
+		if (sched_getparam(0, &sp) != 0 || sp.sched_priority != want_rtprio)
+			__sync_fetch_and_add(&sh->prio_unrestored, 1);
+		return;
+	}
+	if (pol == SCHED_OTHER || pol == SCHED_BATCH) {
+		/* Restore sets nice for fair policies, so a drift is real here. */
+		errno = 0;
+		if (getpriority(PRIO_PROCESS, 0) != want_nice)
+			__sync_fetch_and_add(&sh->prio_unrestored, 1);
+	}
+	/* SCHED_IDLE: policy only.  The driver never calls set_user_nice() for
+	 * an idle thread, so a nice left over from an earlier fair-policy
+	 * transaction is expected and comparing it would be a false positive.
+	 */
 }
 
 /* Per thread: every binder thread has its own transaction stack, so this
@@ -348,8 +414,9 @@ static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_se
 
 static void progress(const char *who)
 {
-	printf("PROGRESS %s txn=%lu reply=%lu nested=%lu err=%lu failed=%lu oneway=%lu\n",
-	       who, sh->txn, sh->reply, sh->nested, sh->err, sh->failed, sh->oneway);
+	printf("PROGRESS %s txn=%lu reply=%lu nested=%lu err=%lu failed=%lu oneway=%lu sync_sent=%lu async_sent=%lu prio_unrestored=%lu\n",
+	       who, sh->txn, sh->reply, sh->nested, sh->err, sh->failed, sh->oneway,
+	       sh->sync_sent, sh->async_sent, sh->prio_unrestored);
 	fflush(stdout);
 }
 
@@ -469,6 +536,7 @@ static void run_client(int fd, int id, int seconds)
 			printf("DIAG client %d: no reply within 10s, stopping\n", id);
 			break;
 		}
+		verify_prio();
 		if ((seed & 3) == 0)
 			send_txn(fd, 0, (uint32_t)seed, 1, 0);
 		if (time(NULL) >= next_report) {
@@ -649,8 +717,9 @@ int main(int argc, char **argv)
 		}
 	}
 
-	printf("SUMMARY txn=%lu reply=%lu nested=%lu err=%lu failed=%lu oneway=%lu\n",
-	       sh->txn, sh->reply, sh->nested, sh->err, sh->failed, sh->oneway);
+	printf("SUMMARY txn=%lu reply=%lu nested=%lu err=%lu failed=%lu oneway=%lu sync_sent=%lu async_sent=%lu prio_unrestored=%lu\n",
+	       sh->txn, sh->reply, sh->nested, sh->err, sh->failed, sh->oneway,
+	       sh->sync_sent, sh->async_sent, sh->prio_unrestored);
 	if (!sh->txn) {
 		printf("VERDICT: nothing reached the driver, this run proves nothing\n");
 		return 3;
