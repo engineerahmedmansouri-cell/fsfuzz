@@ -22,7 +22,7 @@ env:
   # Commit the syzbot bug was reported against (bug?extid=424772d09f97061d5ad4).
   # Override with a tag such as v6.18 if the SHA is not fetchable.
   LINUX_REPO: https://github.com/torvalds/linux.git
-  LINUX_REF: 204d9a62039b
+  LINUX_REF: 204d9a62039b78714199e4e77b03d07618af1f3e
   PATCH_FILE: xfs-infoleak/patches/0001-xfs-zero-bb_crc.patch
   BOOT_TIMEOUT: 1500
 
