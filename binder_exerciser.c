@@ -5,17 +5,32 @@
  * drivers/android/binder.c: binder_transaction_priority(),
  * binder_do_set_priority() and the PENDING/SET/ABORT state machine.
  *
- * The parent becomes the binder context manager (handle 0) and answers
- * transactions. N children send synchronous transactions with different
- * policies, some carrying a binder object so the server calls back into the
- * child before replying (nested transaction -> BINDER_PRIO_ABORT path).
+ * Process model.  The parent process becomes the binder context manager
+ * (handle 0) and answers transactions.  Every client is a separate forked
+ * process with its own /dev/binder fd.  That separation is not a style
+ * choice: binder_transaction() refuses a transaction to the context
+ * manager when the sender and the context manager share a process
+ * ("got transaction to context manager from process owning it", -EINVAL,
+ * around binder.c:3428).  The first version of this harness ran the server
+ * and the clients as threads of one process, so every client transaction
+ * was rejected that way, the clients blocked forever waiting for a reply
+ * that never came, and the run died on the QEMU timeout without printing
+ * anything.  Two binder_procs from two open()s in one process are still
+ * one process as far as that check is concerned.
  *
- * Usage: binder_exerciser <seconds> [children]
+ * Bounded by construction.  Every wait is a poll() with a timeout and
+ * every loop is bounded by the run clock, so the exerciser always prints
+ * SUMMARY and a VERDICT and exits.  A run must never be stopped by the
+ * QEMU timeout, because a timed-out run tells us nothing.
+ *
+ * Usage: binder_exerciser [seconds] [clients]
  */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sched.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,17 +40,15 @@
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
-#include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
-#include <pthread.h>
 #include <unistd.h>
 
 /* The real UAPI header, vendored so that no constant in this file can drift
- * from the driver's ABI again. The first version of this exerciser hand-wrote
- * BINDER_TYPE_BINDER/HANDLE and got them wrong, which made the driver reject
- * every transaction and produced a "0 transactions" run that looked like the
- * driver refusing the workload rather than our own bug.
+ * from the driver's ABI again.  The first version of this exerciser
+ * hand-wrote BINDER_TYPE_BINDER/HANDLE and got them wrong, which made the
+ * driver reject every transaction and produced a "0 transactions" run that
+ * looked like the driver refusing the workload rather than our own bug.
  */
 #include "binder_uapi.h"
 
@@ -57,6 +70,7 @@ _Static_assert(sizeof(struct flat_binder_object) == 24, "flat_binder_object size
 
 #define MAP_SIZE (1024 * 1024)
 #define RX_SIZE 4096
+#define POLL_MS 500
 
 static int binder_open(void)
 {
@@ -77,14 +91,13 @@ static int binder_open(void)
 		printf("DIAG open failed: %s\n", strerror(errno));
 		return -1;
 	}
-	printf("DIAG opened %s fd=%d\n", paths[i], fd);
+	printf("DIAG opened %s fd=%d pid=%d\n", paths[i], fd, getpid());
 	map = mmap(NULL, MAP_SIZE, PROT_READ, MAP_PRIVATE | MAP_NORESERVE, fd, 0);
 	if (map == MAP_FAILED) {
 		printf("DIAG mmap failed: %s\n", strerror(errno));
 		close(fd);
 		return -1;
 	}
-	printf("DIAG mmap ok at %p\n", map);
 	return fd;
 }
 
@@ -110,7 +123,7 @@ static void binderfs_create_device(void)
 }
 
 struct shared_counters {
-	unsigned long txn, reply, nested, err;
+	unsigned long txn, reply, nested, err, failed;
 };
 
 static struct shared_counters *sh;
@@ -135,6 +148,12 @@ static int free_buffer(int fd, binder_uintptr_t ptr)
 	return binder_write(fd, buf, sizeof(buf));
 }
 
+/* Keep flags at 0. In android16-6.12, binder_init_node_ilocked() maps a zero
+ * SCHED_NORMAL priority field to NICE_TO_PRIO(0). binder_transaction_priority()
+ * uses that node priority as a floor and clamps lower-priority senders up to
+ * nice 0. A value like 0x7f would put 127 in a field whose documented range is
+ * [-20..19] for SCHED_NORMAL.
+ */
 static int send_txn(int fd, uint32_t handle, uint32_t code, int oneway,
 		    binder_uintptr_t obj)
 {
@@ -167,7 +186,7 @@ static int send_txn(int fd, uint32_t handle, uint32_t code, int oneway,
 	memcpy(wbuf + pos, &tr, sizeof(tr));
 	pos += sizeof(tr);
 	if (binder_write(fd, wbuf, pos) != 0) {
-		sh->err++;
+		__sync_fetch_and_add(&sh->err, 1);
 		if (sh->err < 4)
 			printf("DIAG BC_TRANSACTION write failed: %s\n", strerror(errno));
 		return -1;
@@ -203,7 +222,7 @@ static int reply_txn(int fd, binder_uintptr_t obj)
 	memcpy(wbuf + pos, &rep, sizeof(rep));
 	pos += sizeof(rep);
 	if (binder_write(fd, wbuf, pos) != 0) {
-		sh->err++;
+		__sync_fetch_and_add(&sh->err, 1);
 		if (sh->err < 4)
 			printf("DIAG BC_REPLY write failed: %s\n", strerror(errno));
 		return -1;
@@ -228,19 +247,19 @@ static void set_prio(unsigned int seed)
 		setpriority(PRIO_PROCESS, 0, (int)(seed % 39) - 20);
 }
 
+/* Single-threaded per process, so these are plain file scope state. */
+static int awaiting_nested;
+static binder_uintptr_t outer_buf;
+
 static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_server,
 			unsigned int *seed)
 {
 	uint8_t *p = rbuf, *endp = rbuf + consumed;
+
 	/* A binder thread may only reply to the transaction on top of its stack.
 	 * After the server sends the nested call, the nested transaction is on
 	 * top, so the outer reply has to wait for BR_REPLY of the nested one.
-	 * The first version replied immediately and would have failed with
-	 * BR_FAILED_REPLY / "reply to wrong transaction" every time.
 	 */
-	static __thread int awaiting_nested;
-	static __thread binder_uintptr_t outer_buf;
-
 	while (p + sizeof(uint32_t) <= endp) {
 		uint32_t cmd;
 
@@ -254,7 +273,7 @@ static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_se
 			tr = (void *)p;
 			p += sizeof(*tr);
 			if (cmd == BR_TRANSACTION) {
-				sh->txn++;
+				__sync_fetch_and_add(&sh->txn, 1);
 				if (is_server && !awaiting_nested && (*seed & 1) &&
 				    tr->offsets_size >= sizeof(binder_size_t) &&
 				    tr->data_size >= sizeof(struct flat_binder_object)) {
@@ -264,24 +283,24 @@ static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_se
 					if (fbo && fbo->hdr.type == BINDER_TYPE_HANDLE) {
 						awaiting_nested = 1;
 						outer_buf = tr->data.ptr.buffer;
-						sh->nested++;
+						__sync_fetch_and_add(&sh->nested, 1);
 						send_txn(fd, fbo->handle, 1, 0, 0);
 						(*seed)++;
 						continue;
 					}
 				}
 				reply_txn(fd, is_server ? 0x1000 : 0x3000);
-				sh->reply++;
+				__sync_fetch_and_add(&sh->reply, 1);
 				if (tr->data.ptr.buffer)
 					free_buffer(fd, tr->data.ptr.buffer);
 			} else {
-				sh->reply++;
+				__sync_fetch_and_add(&sh->reply, 1);
 				if (tr->data.ptr.buffer)
 					free_buffer(fd, tr->data.ptr.buffer);
 				if (awaiting_nested) {
 					awaiting_nested = 0;
 					reply_txn(fd, 0x1000);
-					sh->reply++;
+					__sync_fetch_and_add(&sh->reply, 1);
 					if (outer_buf) {
 						free_buffer(fd, outer_buf);
 						outer_buf = 0;
@@ -291,9 +310,10 @@ static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_se
 			(*seed)++;
 		} else if (cmd == BR_ERROR) {
 			p += sizeof(uint32_t);
-			sh->err++;
+			__sync_fetch_and_add(&sh->err, 1);
 		} else if (cmd == BR_FAILED_REPLY || cmd == BR_DEAD_REPLY) {
-			sh->err++;
+			__sync_fetch_and_add(&sh->failed, 1);
+			__sync_fetch_and_add(&sh->err, 1);
 		} else if (cmd == BR_INCREFS || cmd == BR_ACQUIRE ||
 			   cmd == BR_RELEASE || cmd == BR_DECREFS) {
 			p += sizeof(struct binder_ptr_cookie);
@@ -301,20 +321,58 @@ static void handle_read(int fd, uint8_t *rbuf, binder_size_t consumed, int is_se
 	}
 }
 
+static void progress(const char *who)
+{
+	printf("PROGRESS %s txn=%lu reply=%lu nested=%lu err=%lu failed=%lu\n",
+	       who, sh->txn, sh->reply, sh->nested, sh->err, sh->failed);
+	fflush(stdout);
+}
+
+/* Bounded wait for work: poll() so a quiet fd can never park the loop. */
+static int readable(int fd)
+{
+	struct pollfd pfd;
+
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	if (poll(&pfd, 1, POLL_MS) <= 0)
+		return 0;
+	return !!(pfd.revents & POLLIN);
+}
+
+static int binder_read(int fd, uint8_t *rbuf, binder_size_t *consumed)
+{
+	struct binder_write_read bwr;
+
+	memset(&bwr, 0, sizeof(bwr));
+	bwr.read_buffer = (binder_uintptr_t)rbuf;
+	bwr.read_size = RX_SIZE;
+	if (ioctl(fd, BINDER_WRITE_READ, &bwr) != 0)
+		return -1;
+	*consumed = bwr.read_consumed;
+	return 0;
+}
+
 static void run_server(int fd, int seconds)
 {
 	uint8_t rbuf[RX_SIZE];
 	time_t end = time(NULL) + seconds;
+	time_t next_report = time(NULL) + 15;
 	unsigned int seed = 1;
-	while (time(NULL) < end) {
-		struct binder_write_read bwr;
 
-		memset(&bwr, 0, sizeof(bwr));
-		bwr.read_buffer = (binder_uintptr_t)rbuf;
-		bwr.read_size = sizeof(rbuf);
-		if (ioctl(fd, BINDER_WRITE_READ, &bwr) != 0)
+	while (time(NULL) < end) {
+		binder_size_t consumed = 0;
+
+		if (!readable(fd))
 			continue;
-		handle_read(fd, rbuf, bwr.read_consumed, 1, &seed);
+		if (binder_read(fd, rbuf, &consumed) != 0)
+			continue;
+		handle_read(fd, rbuf, consumed, 1, &seed);
+		if (time(NULL) >= next_report) {
+			progress("server");
+			next_report = time(NULL) + 15;
+		}
 	}
 }
 
@@ -322,63 +380,46 @@ static void run_client(int fd, int id, int seconds)
 {
 	uint8_t rbuf[RX_SIZE];
 	time_t end = time(NULL) + seconds;
+	time_t next_report = time(NULL) + 15;
 	unsigned int seed = id * 7919 + 1;
+
 	while (time(NULL) < end) {
-		struct binder_write_read bwr;
+		binder_size_t consumed = 0;
 
 		set_prio(seed++);
 		send_txn(fd, 0, (uint32_t)seed, 0, 0x2000 + (seed & 0xff));
 		if ((seed & 3) == 0)
 			send_txn(fd, 0, (uint32_t)seed, 1, 0);
-		memset(&bwr, 0, sizeof(bwr));
-		bwr.read_buffer = (binder_uintptr_t)rbuf;
-		bwr.read_size = sizeof(rbuf);
-		if (ioctl(fd, BINDER_WRITE_READ, &bwr) != 0) {
-			if (!sh->err)
-				printf("DIAG child %d read failed: %s\n", id,
-				       strerror(errno));
-			sh->err++;
+		if (!readable(fd))
+			continue;
+		if (binder_read(fd, rbuf, &consumed) != 0) {
+			__sync_fetch_and_add(&sh->err, 1);
 			continue;
 		}
-		handle_read(fd, rbuf, bwr.read_consumed, 0, &seed);
+		handle_read(fd, rbuf, consumed, 0, &seed);
+		if (time(NULL) >= next_report) {
+			progress("client");
+			next_report = time(NULL) + 15;
+		}
 	}
 	close(fd);
 }
 
-struct thread_arg {
-	int fd;
-	int id;
-	int seconds;
-};
-
-static void *server_main(void *arg)
-{
-	struct thread_arg *a = arg;
-
-	run_server(a->fd, a->seconds);
-	return NULL;
-}
-
-static void *client_main(void *arg)
-{
-	struct thread_arg *a = arg;
-
-	run_client(a->fd, a->id, a->seconds);
-	return NULL;
-}
-
 int main(int argc, char **argv)
 {
-	int seconds = argc > 1 ? atoi(argv[1]) : 60;
+	int seconds = argc > 1 ? atoi(argv[1]) : 90;
 	int nclients = argc > 2 ? atoi(argv[2]) : 4;
-	pthread_t srv, cli[16];
-	struct thread_arg sargs, cargs[16];
-	int fd_srv, fd_cli, i;
+	pid_t pids[16];
+	int npids = 0;
+	int fd_srv, i;
 	int32_t zero = 0;
 	uint32_t enter = BC_ENTER_LOOPER;
+	time_t reap_deadline;
 
 	if (nclients > 16)
 		nclients = 16;
+	if (nclients < 1)
+		nclients = 1;
 
 	sh = mmap(NULL, sizeof(*sh), PROT_READ | PROT_WRITE,
 		  MAP_SHARED | MAP_ANONYMOUS, -1, 0);
@@ -413,43 +454,69 @@ int main(int argc, char **argv)
 	else
 		printf("DIAG entered looper\n");
 
-	fd_cli = binder_open();
-	if (fd_cli < 0) {
-		printf("SURFACE_NOT_REACHED: second open (client proc) failed: %s\n",
-		       strerror(errno));
+	/* Clients must be separate processes, see the file header. */
+	for (i = 0; i < nclients; i++) {
+		pid_t pid = fork();
+
+		if (pid < 0) {
+			printf("DIAG fork %d failed: %s\n", i, strerror(errno));
+			break;
+		}
+		if (pid == 0) {
+			int fd = binder_open();
+
+			if (fd < 0)
+				_exit(2);
+			run_client(fd, i + 1, seconds);
+			fflush(stdout);
+			_exit(0);
+		}
+		pids[npids++] = pid;
+	}
+	if (!npids) {
+		printf("SURFACE_NOT_REACHED: no client process could be started\n");
 		return 2;
 	}
-	printf("DIAG client proc ready\n");
+	printf("DIAG %d client processes started, %d seconds\n", npids, seconds);
+	fflush(stdout);
 
-	sargs.fd = fd_srv;
-	sargs.id = 0;
-	sargs.seconds = seconds;
-	if (pthread_create(&srv, NULL, server_main, &sargs) != 0) {
-		printf("DIAG server thread failed\n");
-		return 1;
+	run_server(fd_srv, seconds);
+
+	/* Bounded reap: never let a stuck child hold the verdict hostage. */
+	reap_deadline = time(NULL) + 10;
+	for (;;) {
+		int alive = 0;
+
+		for (i = 0; i < npids; i++) {
+			if (pids[i] <= 0)
+				continue;
+			if (waitpid(pids[i], NULL, WNOHANG) == pids[i])
+				pids[i] = -1;
+			else
+				alive++;
+		}
+		if (!alive || time(NULL) > reap_deadline)
+			break;
+		usleep(200000);
 	}
-	usleep(200000);
-	for (i = 0; i < nclients; i++) {
-		cargs[i].fd = fd_cli;
-		cargs[i].id = i + 1;
-		cargs[i].seconds = seconds;
-		if (pthread_create(&cli[i], NULL, client_main, &cargs[i]) != 0) {
-			printf("DIAG client thread %d failed\n", i);
-			return 1;
+	for (i = 0; i < npids; i++) {
+		if (pids[i] > 0) {
+			printf("DIAG client pid %d still running, killing\n", pids[i]);
+			kill(pids[i], SIGKILL);
+			waitpid(pids[i], NULL, 0);
 		}
 	}
-	pthread_join(srv, NULL);
-	for (i = 0; i < nclients; i++)
-		pthread_join(cli[i], NULL);
-	printf("SUMMARY txn=%lu reply=%lu nested=%lu err=%lu\n",
-	       sh->txn, sh->reply, sh->nested, sh->err);
+
+	printf("SUMMARY txn=%lu reply=%lu nested=%lu err=%lu failed=%lu\n",
+	       sh->txn, sh->reply, sh->nested, sh->err, sh->failed);
 	if (!sh->txn) {
 		printf("VERDICT: nothing reached the driver, this run proves nothing\n");
 		return 3;
 	}
-	if (!sh->nested)
+	if (!sh->nested) {
 		printf("VERDICT: transactions ran but the nested callback path did not\n");
-	else
-		printf("VERDICT: surface reached, nested path exercised\n");
+		return 4;
+	}
+	printf("VERDICT: surface reached, nested path exercised\n");
 	return 0;
 }
