@@ -87,7 +87,9 @@ jobs:
             --enable SERIAL_8250_CONSOLE \
             --disable MODULES \
             --disable RANDOMIZE_BASE \
-            --disable KASAN
+            --disable KASAN \
+            --disable UNWINDER_ORC \
+            --enable UNWINDER_FRAME_POINTER
           make LLVM=1 olddefconfig
           grep -E 'CONFIG_(KMSAN|XFS_FS|BLK_DEV_LOOP|DEVTMPFS)=' .config
 
