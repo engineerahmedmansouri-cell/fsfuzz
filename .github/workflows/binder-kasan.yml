@@ -25,9 +25,22 @@ jobs:
       - name: Fetch the Android common kernel
         run: |
           set -e
+          # android.googlesource.com is authoritative. The GitHub mirror
+          # aosp-mirror/kernel_common lags it by more than a year: its
+          # android16-6.12 head was 105b5745f1d7 (Nov 2025) while the live
+          # branch was e7bfa0cef142 (Dec 2026), so every earlier run tested
+          # the wrong kernel.
           git clone --depth 1 -b android16-6.12 \
-            https://github.com/aosp-mirror/kernel_common.git ack
-          cd ack && git rev-parse HEAD > ../ack-sha.txt
+            https://android.googlesource.com/kernel/common ack
+          cd ack
+          git rev-parse HEAD > ../ack-sha.txt
+          git log -1 --format='kernel head %H %ci %s'
+          head=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          if [ $((now - head)) -gt $((60*24*3600)) ]; then
+            echo "ERROR: kernel head is older than 60 days; refusing to test a stale tree"
+            exit 1
+          fi
 
       - name: Configure and build with KASAN + lockdep
         run: |
