@@ -1,0 +1,157 @@
+name: afs-udpv6-kmsan-verify
+
+# Confirms "KMSAN: uninit-value in udpv6_sendmsg" (syzbot a48ba6309a042eb2d7ec)
+# on the pinned android16-6.12 tree, from our own build and our own console log.
+#
+# control leg: no patch, must reproduce the KMSAN report.
+# patched leg: the one-line fix applied, must not. Add "patched" to the matrix
+#              below once the patch file exists.
+#
+# The kernel comes from android.googlesource.com at a pinned SHA. The GitHub
+# mirror aosp-mirror/kernel_common is more than a year stale and must not be
+# used for anything.
+
+on:
+  workflow_dispatch:
+
+env:
+  KERNEL_REPO: https://android.googlesource.com/kernel/common
+  KERNEL_REF: e7bfa0cef142bfc8d0d7da32134301e3d6f80098
+  PATCH_FILE: afs-uninit/patches/0001-afs-zero-sockaddr-rxrpc.patch
+  BOOT_TIMEOUT: 1500
+
+jobs:
+  verify:
+    name: KMSAN ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control]
+
+    steps:
+      - name: Check out harness
+        uses: actions/checkout@v4
+
+      - name: Install build and boot dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm libelf-dev libssl-dev bc flex bison cpio busybox-static \
+            gcc make git qemu-system-x86 zstd
+
+      - name: Fetch the Android common kernel at the pinned SHA
+        run: |
+          set -e
+          git init linux
+          cd linux
+          git remote add origin "$KERNEL_REPO"
+          git fetch --depth 1 origin "$KERNEL_REF"
+          git checkout --detach FETCH_HEAD
+          git log -1 --format='kernel head %H %ci %s'
+          test "$(git rev-parse HEAD)" = "$KERNEL_REF" || { echo "wrong kernel commit"; exit 1; }
+
+      - name: Apply patch (patched leg only)
+        if: matrix.variant == 'patched'
+        run: |
+          cd linux
+          git apply --verbose "../$PATCH_FILE"
+          git diff --stat
+
+      - name: Configure KMSAN + AFS kernel
+        run: |
+          cd linux
+          make LLVM=1 defconfig
+          scripts/config \
+            --enable KMSAN \
+            --enable DEBUG_INFO \
+            --enable DEBUG_INFO_DWARF5 \
+            --enable STACKTRACE \
+            --enable STACKDEPOT \
+            --set-val FRAME_WARN 0 \
+            --enable AFS_FS \
+            --enable AF_RXRPC \
+            --enable AF_RXRPC_IPV6 \
+            --enable IPV6 \
+            --enable PROC_FS \
+            --enable BLK_DEV_INITRD \
+            --enable RD_GZIP \
+            --enable SERIAL_8250 \
+            --enable SERIAL_8250_CONSOLE \
+            --disable MODULES \
+            --disable RANDOMIZE_BASE \
+            --disable KASAN \
+            --disable UNWINDER_ORC \
+            --enable UNWINDER_FRAME_POINTER
+          make LLVM=1 olddefconfig
+          for sym in KMSAN AFS_FS AF_RXRPC AF_RXRPC_IPV6; do
+            grep -q "^CONFIG_${sym}=y" .config || { echo "MISSING CONFIG_${sym}"; grep "^CONFIG_${sym}" .config || true; exit 1; }
+          done
+          grep -E '^CONFIG_(KMSAN|AFS_FS|AF_RXRPC|AF_RXRPC_IPV6|IPV6)=' .config
+
+      - name: Build kernel
+        run: |
+          cd linux
+          make LLVM=1 -j"$(nproc)" bzImage 2>&1 | tail -40
+
+      - name: Build initramfs with the reproducer as init
+        run: |
+          set -e
+          mkdir -p rootfs/bin rootfs/dev rootfs/proc rootfs/sys rootfs/tmp
+          cp /usr/bin/busybox rootfs/bin/busybox
+          for applet in sh mount umount sleep dmesg poweroff cat echo grep kill; do
+            ln -sf busybox "rootfs/bin/$applet"
+          done
+          gcc -static -O2 -w -o rootfs/repro afs-uninit/repro.c
+          cp afs-uninit/init rootfs/init
+          chmod +x rootfs/init
+          ( cd rootfs && find . | cpio -o -H newc --quiet | gzip -9 ) > initramfs.cpio.gz
+          ls -l initramfs.cpio.gz rootfs/repro
+
+      - name: Boot in QEMU and capture the console
+        run: |
+          set +e
+          timeout "$BOOT_TIMEOUT" qemu-system-x86_64 \
+            -m 3072 -smp 2 -cpu max \
+            -kernel linux/arch/x86/boot/bzImage \
+            -initrd initramfs.cpio.gz \
+            -append "console=ttyS0 panic=-1 loglevel=7" \
+            -nographic -no-reboot -monitor none \
+            > "console-${{ matrix.variant }}.log" 2>&1
+          echo "qemu exit: $?"
+          echo "--- markers ---"
+          grep -E "REPRO START|REPRO STOPPED|BOOT DONE" "console-${{ matrix.variant }}.log" || true
+          echo "--- KMSAN hits ---"
+          grep -c "KMSAN: uninit-value" "console-${{ matrix.variant }}.log" || true
+          echo "--- report ---"
+          grep -A25 "KMSAN: uninit-value" "console-${{ matrix.variant }}.log" | head -60
+          {
+            echo "## afs uninit-value, ${{ matrix.variant }}"
+            echo '```'
+            grep -c "KMSAN: uninit-value" "console-${{ matrix.variant }}.log" || true
+            grep -A20 "KMSAN: uninit-value" "console-${{ matrix.variant }}.log" | head -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Assert the expected outcome
+        run: |
+          set -e
+          LOG="console-${{ matrix.variant }}.log"
+          test -s "$LOG"
+          grep -q "REPRO START" "$LOG" || { echo "reproducer never ran"; exit 1; }
+          if [ "${{ matrix.variant }}" = "control" ]; then
+            grep -q "KMSAN: uninit-value" "$LOG" || { echo "control did not reproduce"; exit 1; }
+            echo "control: reproduced"
+          else
+            grep -q "KMSAN: uninit-value" "$LOG" && { echo "patched still reports"; exit 1; }
+            echo "patched: clean"
+          fi
+
+      - name: Upload console log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-${{ matrix.variant }}
+          path: console-${{ matrix.variant }}.log
+          if-no-files-found: warn
