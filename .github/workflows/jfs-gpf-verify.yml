@@ -102,10 +102,10 @@ jobs:
             --disable UNWINDER_ORC \
             --enable UNWINDER_FRAME_POINTER
           make LLVM=1 olddefconfig
-          for sym in KASAN JFS_FS NLS_CODEPAGE_932 BLK_DEV_LOOP; do
+          for sym in KASAN JFS_FS NLS NLS_CODEPAGE_932 NLS_ISO8859_5 QUOTA BLK_DEV_LOOP; do
             grep -q "^CONFIG_${sym}=y" .config || { echo "MISSING CONFIG_${sym}"; grep "^CONFIG_${sym}" .config || true; exit 1; }
           done
-          grep -E '^CONFIG_(KASAN|JFS_FS|NLS_CODEPAGE_932|BLK_DEV_LOOP)=' .config
+          grep -E '^CONFIG_(KASAN|JFS_FS|NLS|NLS_CODEPAGE_932|NLS_ISO8859_5|QUOTA|BLK_DEV_LOOP)=' .config
 
       - name: Build kernel
         run: |
@@ -130,10 +130,10 @@ jobs:
         run: |
           set +e
           timeout "$BOOT_TIMEOUT" qemu-system-x86_64 \
-            -m 3072 -smp 2 -cpu max \
+            -m 3072 -smp 4 -cpu max \
             -kernel linux/arch/x86/boot/bzImage \
             -initrd initramfs.cpio.gz \
-            -append "console=ttyS0 rdinit=/init panic=-1 loglevel=7" \
+            -append "console=ttyS0 rdinit=/init panic=-1 loglevel=7 preempt=full" \
             -nographic -no-reboot -monitor none \
             > "console-${{ matrix.variant }}.log" 2>&1
           QEMU_RC=$?
