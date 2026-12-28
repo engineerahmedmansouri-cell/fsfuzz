@@ -1,18 +1,21 @@
-#!/bin/sh
-mount -t proc proc /proc
-mount -t sysfs sysfs /sys
-mount -t devtmpfs dev /dev 2>/dev/null || true
-mkdir -p /tmp/x
+#!/bin/busybox sh
+# Absolute applet paths: do not depend on the symlink farm existing.
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs dev /dev 2>/dev/null
+echo "=== INIT START ==="
+/bin/busybox ls -l /init /repro /bin/busybox 2>&1
+/bin/busybox mkdir -p /tmp/x
 cd /tmp/x
 echo "=== REPRO START ==="
 /repro &
 REPRO=$!
-# The uninitialised address is consumed by the rxrpc peer keepalive worker
-# some seconds after the cell is added, not by the write itself.
-sleep 25
-kill "$REPRO" 2>/dev/null
-wait "$REPRO" 2>/dev/null
-echo "=== REPRO STOPPED ==="
-dmesg | grep -c "KMSAN: uninit-value" || true
+# The uninitialised address is consumed by the rxrpc peer keepalive worker a
+# few seconds after the cell is added, not by the write itself.
+/bin/busybox sleep 25
+echo "=== REPRO STOPPING ==="
+/bin/busybox kill "$REPRO" 2>/dev/null
+echo "--- kmsan count ---"
+/bin/busybox dmesg | /bin/busybox grep -c "KMSAN: uninit-value"
 echo "=== BOOT DONE ==="
-poweroff -f
+/bin/busybox poweroff -f

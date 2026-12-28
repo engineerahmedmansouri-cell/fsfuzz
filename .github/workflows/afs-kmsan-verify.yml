@@ -75,6 +75,8 @@ jobs:
             --enable AF_RXRPC_IPV6 \
             --enable IPV6 \
             --enable PROC_FS \
+            --enable DEVTMPFS \
+            --enable DEVTMPFS_MOUNT \
             --enable BLK_DEV_INITRD \
             --enable RD_GZIP \
             --enable SERIAL_8250 \
@@ -116,12 +118,16 @@ jobs:
             -m 3072 -smp 2 -cpu max \
             -kernel linux/arch/x86/boot/bzImage \
             -initrd initramfs.cpio.gz \
-            -append "console=ttyS0 panic=-1 loglevel=7" \
+            -append "console=ttyS0 rdinit=/init panic=-1 loglevel=7" \
             -nographic -no-reboot -monitor none \
             > "console-${{ matrix.variant }}.log" 2>&1
           echo "qemu exit: $?"
+          echo "--- console head ---"
+          head -60 "console-${{ matrix.variant }}.log"
           echo "--- markers ---"
-          grep -E "REPRO START|REPRO STOPPED|BOOT DONE" "console-${{ matrix.variant }}.log" || true
+          grep -E "INIT START|REPRO START|REPRO STOPPING|BOOT DONE" "console-${{ matrix.variant }}.log" || true
+          echo "--- console tail ---"
+          tail -40 "console-${{ matrix.variant }}.log" || true
           echo "--- KMSAN hits ---"
           grep -c "KMSAN: uninit-value" "console-${{ matrix.variant }}.log" || true
           echo "--- report ---"
