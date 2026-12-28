@@ -8,6 +8,17 @@ dmesg -n 8
 dmesg -c > /dev/null 2>&1
 cat /proc/version
 mkdir -p /dev/binderfs
+# Turn on the driver's own priority-inheritance debug output before any
+# transaction runs. BINDER_DEBUG_PRIORITY_CAP is 1U << 13. The mask is a
+# writable module parameter, so this needs no kernel change; the messages go
+# to the serial console live, so a run that times out still answers.
+if [ -w /sys/module/binder/parameters/debug_mask ]; then
+	cur=$(cat /sys/module/binder/parameters/debug_mask)
+	echo $((cur | 8192)) > /sys/module/binder/parameters/debug_mask
+	echo "DIAG debug_mask=$cur -> $(cat /sys/module/binder/parameters/debug_mask)"
+else
+	echo "DIAG no writable /sys/module/binder/parameters/debug_mask"
+fi
 echo "===RUN exerciser"
 /binder_exerciser "${1:-90}" "${2:-12}" "${3:-1}" "${4:-4}"
 echo "===EXERCISER rc=$?"
