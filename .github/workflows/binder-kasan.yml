@@ -86,6 +86,10 @@ jobs:
           tail -30 dmesg-binder.log
           echo "--- did it reach the surface ---"
           grep -E "SURFACE_NOT_REACHED|^SUMMARY |^VERDICT: |===EXERCISER rc=" dmesg-binder.log | tee verdict.txt
+          echo "--- priority abort lines ---"
+          printf 'aborting priority restore count: '
+          grep -cF "aborting priority restore" dmesg-binder.log
+          grep -F -e "aborting priority restore" -e "saved pending priority" dmesg-binder.log | head -20
           { echo "## binder verdict"; echo '```'; cat verdict.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if ! grep -q "^VERDICT: surface reached" verdict.txt; then
             echo "::error::the exerciser did not report reaching the driver; this run proves nothing"
