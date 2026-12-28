@@ -1,6 +1,8 @@
 #!/bin/sh
 # init for the jfs_flush_journal repro: mount the pseudo filesystems the
 # reproducer needs, create loop device nodes, run it, then power off.
+# While it runs, sample /proc/mounts so the console shows whether the JFS
+# mounts actually land and how many are live at once.
 BB=/bin/busybox
 $BB mount -t proc proc /proc
 $BB mount -t sysfs sys /sys
@@ -15,7 +17,20 @@ $BB mkdir -p /tmp
 cd /tmp || exit 1
 echo "=== INIT START ==="
 echo "=== REPRO START ==="
-$BB timeout 900 /repro
-echo "=== REPRO STOPPING rc=$? ==="
+/repro &
+RP=$!
+i=0
+while [ $i -lt 900 ]; do
+  $BB sleep 10
+  i=$((i+10))
+  n=$($BB grep -c ' jfs ' /proc/mounts 2>/dev/null)
+  [ -z "$n" ] && n=0
+  echo "=== MOUNTS ${i}s jfs=$n ==="
+  $BB kill -0 $RP 2>/dev/null || break
+done
+$BB kill -9 $RP 2>/dev/null
+echo "=== MOUNTS at end ==="
+$BB grep ' jfs ' /proc/mounts
+echo "=== REPRO STOPPING ==="
 echo "=== BOOT DONE ==="
 $BB poweroff -f
