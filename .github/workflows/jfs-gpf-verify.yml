@@ -1,0 +1,185 @@
+name: jfs-gpf-verify
+
+# Confirms "general protection fault in jfs_flush_journal" (syzbot
+# extid 194bfe3476f96782c0b6) on mainline, from our own build and our own
+# console log. Open since 2022/10/02, still crashing, C repro, no fix.
+#
+# control leg: no patch, must show the fault in jfs_flush_journal.
+# patched leg: the fix applied, must not. Add "patched" to the matrix once the
+#              patch file exists.
+#
+# The kernel comes from mainline (torvalds/linux) at a pinned tag and SHA,
+# with the same staleness guard as the afs workflow.
+
+on:
+  workflow_dispatch:
+
+env:
+  KERNEL_REPO: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+  KERNEL_TAG: v7.4
+  KERNEL_SHA: 87b69755cfd30f028f8f8822a7f1ea88036f7d88
+  REPORT_DATE: "2022-10-02"
+  MAX_PIN_AGE_DAYS: 400
+  PATCH_FILE: jfs-gpf/patches/0001-jfs-fix-flush-journal.patch
+  BOOT_TIMEOUT: 1500
+
+jobs:
+  verify:
+    name: JFS ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control]
+
+    steps:
+      - name: Check out harness
+        uses: actions/checkout@v4
+
+      - name: Install build and boot dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm libelf-dev libssl-dev bc flex bison cpio busybox-static \
+            gcc make git qemu-system-x86 zstd
+
+      - name: Fetch the mainline kernel at the pinned tag
+        run: |
+          set -e
+          git init linux
+          cd linux
+          git remote add origin "$KERNEL_REPO"
+          git fetch --depth 1 origin "refs/tags/$KERNEL_TAG"
+          git checkout --detach FETCH_HEAD
+          HEAD_SHA=$(git rev-parse HEAD)
+          echo "kernel pin $KERNEL_TAG -> $HEAD_SHA"
+          git log -1 --format='kernel head %H %ci %s'
+          test "$HEAD_SHA" = "$KERNEL_SHA" || { echo "wrong kernel commit: got $HEAD_SHA want $KERNEL_SHA"; exit 1; }
+          COMMIT_TS=$(git log -1 --format=%ct)
+          NOW_TS=$(date -u +%s)
+          AGE_DAYS=$(( (NOW_TS - COMMIT_TS) / 86400 ))
+          echo "pin is ${AGE_DAYS} days old; bug reported $REPORT_DATE"
+          if [ "$AGE_DAYS" -gt "$MAX_PIN_AGE_DAYS" ]; then
+            echo "stale pin: ${AGE_DAYS} days old, limit $MAX_PIN_AGE_DAYS; refusing to build"
+            exit 1
+          fi
+
+      - name: Apply patch (patched leg only)
+        if: matrix.variant == 'patched'
+        run: |
+          cd linux
+          git apply --verbose "../$PATCH_FILE"
+          git diff --stat
+
+      - name: Configure KASAN + JFS kernel
+        run: |
+          cd linux
+          make LLVM=1 defconfig
+          scripts/config \
+            --enable KASAN \
+            --enable KASAN_INLINE \
+            --enable DEBUG_INFO \
+            --enable DEBUG_INFO_DWARF5 \
+            --enable STACKTRACE \
+            --set-val FRAME_WARN 0 \
+            --enable JFS_FS \
+            --enable BLK_DEV_LOOP \
+            --enable PROC_FS \
+            --enable SYSFS \
+            --enable DEVTMPFS \
+            --enable DEVTMPFS_MOUNT \
+            --enable BLK_DEV_INITRD \
+            --enable RD_GZIP \
+            --enable SERIAL_8250 \
+            --enable SERIAL_8250_CONSOLE \
+            --disable MODULES \
+            --disable RANDOMIZE_BASE \
+            --disable UNWINDER_ORC \
+            --enable UNWINDER_FRAME_POINTER
+          make LLVM=1 olddefconfig
+          for sym in KASAN JFS_FS BLK_DEV_LOOP; do
+            grep -q "^CONFIG_${sym}=y" .config || { echo "MISSING CONFIG_${sym}"; grep "^CONFIG_${sym}" .config || true; exit 1; }
+          done
+          grep -E '^CONFIG_(KASAN|JFS_FS|BLK_DEV_LOOP)=' .config
+
+      - name: Build kernel
+        run: |
+          cd linux
+          make LLVM=1 -j"$(nproc)" bzImage 2>&1 | tail -40
+
+      - name: Build initramfs with the reproducer as init
+        run: |
+          set -e
+          mkdir -p rootfs/bin rootfs/dev rootfs/proc rootfs/sys rootfs/tmp
+          cp /usr/bin/busybox rootfs/bin/busybox
+          for applet in sh mount umount sleep dmesg poweroff cat echo grep kill mkdir mknod timeout; do
+            ln -sf busybox "rootfs/bin/$applet"
+          done
+          gcc -static -O2 -w -o rootfs/repro jfs-gpf/repro.c
+          cp jfs-gpf/init rootfs/init
+          chmod +x rootfs/init
+          ( cd rootfs && find . | cpio -o -H newc --quiet | gzip -9 ) > initramfs.cpio.gz
+          ls -l initramfs.cpio.gz rootfs/repro
+
+      - name: Boot in QEMU and capture the console
+        run: |
+          set +e
+          timeout "$BOOT_TIMEOUT" qemu-system-x86_64 \
+            -m 3072 -smp 2 -cpu max \
+            -kernel linux/arch/x86/boot/bzImage \
+            -initrd initramfs.cpio.gz \
+            -append "console=ttyS0 rdinit=/init panic=-1 loglevel=7" \
+            -nographic -no-reboot -monitor none \
+            > "console-${{ matrix.variant }}.log" 2>&1
+          QEMU_RC=$?
+          LOG="console-${{ matrix.variant }}.log"
+          echo "qemu exit: $QEMU_RC"
+          echo "--- markers ---"
+          grep -E "INIT START|REPRO START|REPRO STOPPING|BOOT DONE" "$LOG" || true
+          echo "--- GPF hits ---"
+          grep -c "jfs_flush_journal" "$LOG" || true
+          echo "--- report ---"
+          grep -B2 -A40 "general protection fault" "$LOG" | head -80
+          TOTAL=$(awk 'END { print NR }' "$LOG")
+          echo "--- full console: $TOTAL lines, printed in chunks of 200 ---"
+          CHUNK=200
+          i=1
+          while [ "$i" -le "$TOTAL" ]; do
+            end=$(( i + CHUNK - 1 ))
+            [ "$end" -gt "$TOTAL" ] && end=$TOTAL
+            echo "=== console lines $i-$end of $TOTAL ==="
+            sed -n "${i},${end}p" "$LOG"
+            i=$(( end + 1 ))
+          done
+          echo "=== console end: $TOTAL lines total ==="
+          {
+            echo "## jfs gpf, ${{ matrix.variant }}"
+            echo '```'
+            grep -c "jfs_flush_journal" "console-${{ matrix.variant }}.log" || true
+            grep -B2 -A30 "general protection fault" "console-${{ matrix.variant }}.log" | head -60
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Assert the expected outcome
+        id: assert
+        run: |
+          set -e
+          LOG="console-${{ matrix.variant }}.log"
+          test -s "$LOG"
+          grep -q "REPRO START" "$LOG" || { echo "reproducer never ran"; exit 1; }
+          if [ "${{ matrix.variant }}" = "control" ]; then
+            grep -q "jfs_flush_journal" "$LOG" || { echo "control did not reproduce"; exit 1; }
+            echo "control: reproduced"
+          else
+            grep -q "jfs_flush_journal" "$LOG" && { echo "patched still reports"; exit 1; }
+            echo "patched: clean"
+          fi
+
+      - name: Upload console log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-${{ matrix.variant }}
+          path: console-${{ matrix.variant }}.log
+          if-no-files-found: warn
