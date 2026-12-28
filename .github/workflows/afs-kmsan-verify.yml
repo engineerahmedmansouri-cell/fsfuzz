@@ -7,16 +7,27 @@ name: afs-udpv6-kmsan-verify
 # patched leg: the one-line fix applied, must not. Add "patched" to the matrix
 #              below once the patch file exists.
 #
-# The kernel comes from android.googlesource.com at a pinned SHA. The GitHub
-# mirror aosp-mirror/kernel_common is more than a year stale and must not be
-# used for anything.
+# The kernel comes from mainline (torvalds/linux) at a pinned tag and SHA. The
+# bug is in fs/afs and syzbot reported it against upstream, and KMSAN on the
+# Android common kernel is not exercised the way mainline is: the first run on
+# the android16-6.12 tree panicked inside KMSAN's own metadata code
+# (kmsan_internal_set_shadow_origin via vprintk, exc_double_fault, stack
+# recursion on stack type 5) instead of reporting anything. v7.4 was tagged
+# 2026-12-20, six days before the syzbot report on 2026-12-26, and its
+# fs/afs/addr_list.c still leaves struct sockaddr_rxrpc srx uninitialised in
+# afs_merge_fs_addr4() and afs_merge_fs_addr6().
+#
+# The GitHub mirror aosp-mirror/kernel_common is more than a year stale and
+# must not be used for anything.
 
 on:
   workflow_dispatch:
 
 env:
-  KERNEL_REPO: https://android.googlesource.com/kernel/common
-  KERNEL_REF: e7bfa0cef142bfc8d0d7da32134301e3d6f80098
+  KERNEL_REPO: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+  KERNEL_TAG: v7.4
+  KERNEL_SHA: 87b69755cfd30f028f8f8822a7f1ea88036f7d88
+  REPORT_DATE: "2026-12-26"
   PATCH_FILE: afs-uninit/patches/0001-afs-zero-sockaddr-rxrpc.patch
   BOOT_TIMEOUT: 1500
 
@@ -41,16 +52,26 @@ jobs:
             clang lld llvm libelf-dev libssl-dev bc flex bison cpio busybox-static \
             gcc make git qemu-system-x86 zstd
 
-      - name: Fetch the Android common kernel at the pinned SHA
+      - name: Fetch the mainline kernel at the pinned tag
         run: |
           set -e
           git init linux
           cd linux
           git remote add origin "$KERNEL_REPO"
-          git fetch --depth 1 origin "$KERNEL_REF"
+          git fetch --depth 1 origin "refs/tags/$KERNEL_TAG"
           git checkout --detach FETCH_HEAD
+          HEAD_SHA=$(git rev-parse HEAD)
+          echo "kernel pin $KERNEL_TAG -> $HEAD_SHA"
           git log -1 --format='kernel head %H %ci %s'
-          test "$(git rev-parse HEAD)" = "$KERNEL_REF" || { echo "wrong kernel commit"; exit 1; }
+          test "$HEAD_SHA" = "$KERNEL_SHA" || { echo "wrong kernel commit: got $HEAD_SHA want $KERNEL_SHA"; exit 1; }
+          COMMIT_TS=$(git log -1 --format=%ct)
+          REPORT_TS=$(date -u -d "$REPORT_DATE" +%s)
+          AGE_DAYS=$(( (REPORT_TS - COMMIT_TS) / 86400 ))
+          echo "pin is ${AGE_DAYS} days older than the syzbot report date ($REPORT_DATE)"
+          if [ "$AGE_DAYS" -gt 60 ] || [ "$AGE_DAYS" -lt -30 ]; then
+            echo "stale or future pin: ${AGE_DAYS} days from the report date; refusing to build"
+            exit 1
+          fi
 
       - name: Apply patch (patched leg only)
         if: matrix.variant == 'patched'
@@ -121,17 +142,27 @@ jobs:
             -append "console=ttyS0 rdinit=/init panic=-1 loglevel=7" \
             -nographic -no-reboot -monitor none \
             > "console-${{ matrix.variant }}.log" 2>&1
-          echo "qemu exit: $?"
-          echo "--- console head ---"
-          head -60 "console-${{ matrix.variant }}.log"
+          QEMU_RC=$?
+          LOG="console-${{ matrix.variant }}.log"
+          echo "qemu exit: $QEMU_RC"
           echo "--- markers ---"
-          grep -E "INIT START|REPRO START|REPRO STOPPING|BOOT DONE" "console-${{ matrix.variant }}.log" || true
-          echo "--- console tail ---"
-          tail -40 "console-${{ matrix.variant }}.log" || true
+          grep -E "INIT START|REPRO START|REPRO STOPPING|BOOT DONE" "$LOG" || true
           echo "--- KMSAN hits ---"
-          grep -c "KMSAN: uninit-value" "console-${{ matrix.variant }}.log" || true
+          grep -c "KMSAN: uninit-value" "$LOG" || true
           echo "--- report ---"
-          grep -A25 "KMSAN: uninit-value" "console-${{ matrix.variant }}.log" | head -60
+          grep -A25 "KMSAN: uninit-value" "$LOG" | head -60
+          TOTAL=$(awk 'END { print NR }' "$LOG")
+          echo "--- full console: $TOTAL lines, printed in chunks of 200 ---"
+          CHUNK=200
+          i=1
+          while [ "$i" -le "$TOTAL" ]; do
+            end=$(( i + CHUNK - 1 ))
+            [ "$end" -gt "$TOTAL" ] && end=$TOTAL
+            echo "=== console lines $i-$end of $TOTAL ==="
+            sed -n "${i},${end}p" "$LOG"
+            i=$(( end + 1 ))
+          done
+          echo "=== console end: $TOTAL lines total ==="
           {
             echo "## afs uninit-value, ${{ matrix.variant }}"
             echo '```'
@@ -141,6 +172,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Assert the expected outcome
+        id: assert
         run: |
           set -e
           LOG="console-${{ matrix.variant }}.log"
