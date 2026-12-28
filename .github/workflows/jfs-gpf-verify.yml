@@ -84,6 +84,10 @@ jobs:
             --enable STACKTRACE \
             --set-val FRAME_WARN 0 \
             --enable JFS_FS \
+            --enable NLS \
+            --enable NLS_CODEPAGE_932 \
+            --enable NLS_ISO8859_5 \
+            --enable QUOTA \
             --enable BLK_DEV_LOOP \
             --enable PROC_FS \
             --enable SYSFS \
@@ -98,10 +102,10 @@ jobs:
             --disable UNWINDER_ORC \
             --enable UNWINDER_FRAME_POINTER
           make LLVM=1 olddefconfig
-          for sym in KASAN JFS_FS BLK_DEV_LOOP; do
+          for sym in KASAN JFS_FS NLS_CODEPAGE_932 BLK_DEV_LOOP; do
             grep -q "^CONFIG_${sym}=y" .config || { echo "MISSING CONFIG_${sym}"; grep "^CONFIG_${sym}" .config || true; exit 1; }
           done
-          grep -E '^CONFIG_(KASAN|JFS_FS|BLK_DEV_LOOP)=' .config
+          grep -E '^CONFIG_(KASAN|JFS_FS|NLS_CODEPAGE_932|BLK_DEV_LOOP)=' .config
 
       - name: Build kernel
         run: |
