@@ -1,9 +1,12 @@
 #!/bin/sh
 # init for the jfs_flush_journal repro: mount the pseudo filesystems the
 # reproducer needs, create loop device nodes, run it, then power off.
+# The soak length comes from /soak (seconds) in the initramfs; 900 if absent.
 # While it runs, sample /proc/mounts so the console shows whether the JFS
-# mounts actually land and how many are live at once.
+# mounts land and how many are live at once.
 BB=/bin/busybox
+SOAK=$($BB cat /soak 2>/dev/null)
+[ -z "$SOAK" ] && SOAK=900
 $BB mount -t proc proc /proc
 $BB mount -t sysfs sys /sys
 $BB mount -t devtmpfs dev /dev 2>/dev/null
@@ -15,19 +18,24 @@ done
 [ -e /dev/loop-control ] || $BB mknod /dev/loop-control c 10 237
 $BB mkdir -p /tmp
 cd /tmp || exit 1
-echo "=== INIT START ==="
+echo "=== INIT START soak=${SOAK}s ==="
 echo "=== REPRO START ==="
 /repro &
 RP=$!
 i=0
-while [ $i -lt 900 ]; do
+while [ $i -lt $SOAK ]; do
   $BB sleep 10
   i=$((i+10))
   n=$($BB grep -c ' jfs ' /proc/mounts 2>/dev/null)
   [ -z "$n" ] && n=0
   echo "=== MOUNTS ${i}s jfs=$n ==="
-  $BB kill -0 $RP 2>/dev/null || break
+  $BB kill -0 $RP 2>/dev/null || { echo "=== REPRO EXITED EARLY at ${i}s ==="; break; }
 done
+if $BB kill -0 $RP 2>/dev/null; then
+  echo "=== REPRO STILL RUNNING at ${i}s ==="
+else
+  echo "=== REPRO NOT RUNNING at ${i}s ==="
+fi
 $BB kill -9 $RP 2>/dev/null
 echo "=== MOUNTS at end ==="
 $BB grep ' jfs ' /proc/mounts
