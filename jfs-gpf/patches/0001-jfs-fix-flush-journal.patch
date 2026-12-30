@@ -1,0 +1,57 @@
+jfs: hold LOG_LOCK while walking the log's superblock list
+
+jfs_flush_journal() calls write_special_inodes() to push dirty metadata out of
+every file system sharing the log.  That walk of log->sb_list runs with no lock
+held, while both list_add() in lmLogInit()/open_dummy_log() and list_del() in
+lmLogClose() do take LOG_LOCK().
+
+With several no-integrity mounts the log is the shared dummy_log, so the
+unlocked walk in one umount can race with the list_del() of another umount.
+list_for_each_entry() caches the next pointer, so a node deleted underneath the
+walk leaves it following LIST_POISON1:
+
+  general protection fault, probably for non-canonical address 0xfbd59c000000001b: 0000 [#1] SMP KASAN NOPTI
+  KASAN: maybe wild-memory-access in range [0xdead0000000000d8-0xdead0000000000df]
+  RIP: 0010:jfs_flush_journal+0x54d/0xab0
+  R15: dead000000000100  R12: dead0000000000d8
+  Call Trace:
+   jfs_umount+0x11d/0x2b0
+   jfs_put_super+0x6b/0x110
+
+syzbot's report of this bug shows the same RIP in the same inlined helper
+(fs/jfs/jfs_logmgr.c:208), reached through jfs_fill_super().
+
+Take LOG_LOCK() around each walk, which is what lmLogSync() already does when it
+calls the same helper, and drop the lock between walks so the retry loop can
+still sleep.
+
+Reported-by: syzbot+194bfe3476f96782c0b6@syzkaller.appspotmail.com
+Closes: https://syzkaller.appspot.com/bug?extid=194bfe3476f96782c0b6
+Signed-off-by: Ahmed Al-Mansouri <engineerahmedmansouri@gmail.com>
+---
+ fs/jfs/jfs_logmgr.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/fs/jfs/jfs_logmgr.c b/fs/jfs/jfs_logmgr.c
+--- a/fs/jfs/jfs_logmgr.c
++++ b/fs/jfs/jfs_logmgr.c
+@@ -1567,7 +1567,9 @@ void jfs_flush_journal(struct jfs_log *log, int wait)
+ 	if (wait < 2)
+ 		return;
+ 
++	LOG_LOCK(log);
+ 	write_special_inodes(log, filemap_fdatawrite);
++	LOG_UNLOCK(log);
+ 
+ 	/*
+ 	 * If there was recent activity, we may need to wait
+@@ -1576,7 +1578,9 @@ void jfs_flush_journal(struct jfs_log *log, int wait)
+ 	if ((!list_empty(&log->cqueue)) || !list_empty(&log->synclist)) {
+ 		for (i = 0; i < 200; i++) {	/* Too much? */
+ 			msleep(250);
++			LOG_LOCK(log);
+ 			write_special_inodes(log, filemap_fdatawrite);
++			LOG_UNLOCK(log);
+ 			if (list_empty(&log->cqueue) &&
+ 			    list_empty(&log->synclist))
+ 				break;
