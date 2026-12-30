@@ -21,17 +21,18 @@ env:
   REPORT_DATE: "2022-10-02"
   MAX_PIN_AGE_DAYS: 400
   PATCH_FILE: jfs-gpf/patches/0001-jfs-fix-flush-journal.patch
-  BOOT_TIMEOUT: 1500
+  BOOT_TIMEOUT: 3300
+  SOAK: 2700
 
 jobs:
   verify:
     name: JFS ${{ matrix.variant }}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        variant: [control]
+        variant: [control, patched, patched2]
 
     steps:
       - name: Check out harness
@@ -66,7 +67,7 @@ jobs:
           fi
 
       - name: Apply patch (patched leg only)
-        if: matrix.variant == 'patched'
+        if: matrix.variant != 'control'
         run: |
           cd linux
           git apply --verbose "../$PATCH_FILE"
@@ -122,6 +123,7 @@ jobs:
           done
           gcc -static -O2 -w -o rootfs/repro jfs-gpf/repro.c
           cp jfs-gpf/init rootfs/init
+          echo "$SOAK" > rootfs/soak
           chmod +x rootfs/init
           ( cd rootfs && find . | cpio -o -H newc --quiet | gzip -9 ) > initramfs.cpio.gz
           ls -l initramfs.cpio.gz rootfs/repro
@@ -140,7 +142,7 @@ jobs:
           LOG="console-${{ matrix.variant }}.log"
           echo "qemu exit: $QEMU_RC"
           echo "--- markers ---"
-          grep -E "INIT START|REPRO START|REPRO STOPPING|BOOT DONE" "$LOG" || true
+          grep -E "INIT START|REPRO START|REPRO STILL RUNNING|REPRO EXITED EARLY|REPRO NOT RUNNING|REPRO STOPPING|BOOT DONE" "$LOG" || true
           echo "--- GPF hits ---"
           grep -c "jfs_flush_journal" "$LOG" || true
           echo "--- report ---"
