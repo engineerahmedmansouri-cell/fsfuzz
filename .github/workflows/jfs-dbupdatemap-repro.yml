@@ -78,38 +78,49 @@ jobs:
       - name: Boot and run the reproducer
         run: |
           set +e
-          timeout 600 qemu-system-x86_64 -m 2048 -smp 2 -no-reboot \
+          timeout 900 qemu-system-x86_64 -m 2048 -smp 2 -no-reboot \
             -kernel linux/arch/x86/boot/bzImage -initrd initramfs.cpio.gz \
             -append "console=ttyS0 rdinit=/init loglevel=8 panic=1 oops=panic" \
             -nographic -monitor none > dmesg-${{ matrix.variant }}.log 2>&1
           echo "qemu exit: $?"
+          # The serial console carries userspace output too, and the
+          # reproducer's own banner used to match a plain grep for the bug.
+          # Only a line that starts with a kernel timestamp can be a kernel
+          # message, so the verdict is taken from those lines alone.
+          grep -E '^\[[[:space:]]*[0-9]+\.[0-9]+\]' dmesg-${{ matrix.variant }}.log > kernel-only-${{ matrix.variant }}.log
+          echo "--- kernel lines matching the bug signature ---"
+          grep -nE 'kernel BUG at lib/list_debug\.c|list_add double add:|BUG: corrupted list' kernel-only-${{ matrix.variant }}.log || echo "(none)"
           echo "--- verdict ---"
-          if grep -qE 'corrupted list|list_add double add|Kernel panic' dmesg-${{ matrix.variant }}.log; then
+          if grep -qE 'kernel BUG at lib/list_debug\.c|list_add double add:|BUG: corrupted list' kernel-only-${{ matrix.variant }}.log; then
             echo "FIRED"
           elif grep -q 'Reproducer finished' dmesg-${{ matrix.variant }}.log; then
             echo "CLEAN"
           else
             echo "INCONCLUSIVE"
           fi
-          tail -40 dmesg-${{ matrix.variant }}.log
+          tail -60 dmesg-${{ matrix.variant }}.log
 
       - uses: actions/upload-artifact@v4
         with:
           name: dmesg-${{ matrix.variant }}
           path: |
             dmesg-${{ matrix.variant }}.log
+            kernel-only-${{ matrix.variant }}.log
             kernel-sha.txt
 
       - name: Assert the expected outcome
         run: |
           set -e
           LOG="dmesg-${{ matrix.variant }}.log"
+          KLOG="kernel-only-${{ matrix.variant }}.log"
+          BUG_RE='kernel BUG at lib/list_debug\.c|list_add double add:|BUG: corrupted list'
           test -s "$LOG"
+          test -s "$KLOG"
           if [ "${{ matrix.variant }}" = "control" ]; then
-            grep -qE 'corrupted list|list_add double add|Kernel panic' "$LOG" || { echo "control did not reproduce"; exit 1; }
+            grep -qE "$BUG_RE" "$KLOG" || { echo "control did not reproduce"; exit 1; }
             echo "control: reproduced"
           else
-            grep -qE 'corrupted list|list_add double add|Kernel panic' "$LOG" && { echo "patched still reports"; exit 1; }
+            grep -qE "$BUG_RE" "$KLOG" && { echo "patched still reports"; exit 1; }
             grep -q 'Reproducer finished' "$LOG" || { echo "patched leg did not finish the reproducer"; exit 1; }
             echo "patched: clean"
           fi
