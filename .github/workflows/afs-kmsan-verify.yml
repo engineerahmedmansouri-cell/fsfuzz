@@ -39,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [control]
+        variant: [control, patched]
 
     steps:
       - name: Check out harness
