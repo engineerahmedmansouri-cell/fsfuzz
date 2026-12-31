@@ -943,14 +943,68 @@ static void cleanup_loop(const char *loop_dev)
 	}
 }
 
-int main(void)
+/*
+ * The mount options and the operation order decide whether the double add can
+ * happen at all, so both are arguments:
+ *
+ *   argv[1]  mount options, default "errors=continue"
+ *   argv[2]  "create-first" (default) or "warmup-first"
+ *
+ * dbUpdatePMap() takes its "not linked yet" branch only while tblk->lsn is
+ * zero, and lmLogInit() leaves log->lsn at zero for a mount with
+ * -o nointegrity because the initial LOG_SYNCPT record is never written.  The
+ * first transaction on such a mount is therefore the one that can double add,
+ * which is why create-first puts the allocating create there instead of
+ * spending it on the warmup unlink.
+ */
+static int jfs_warmup_unlink(void)
 {
-	setvbuf(stdout, NULL, _IONBF, 0);
-	printf("[*] Starting deterministic dbUpdatePMap list_add double add reproducer...\n");
+	const char *path = "/tmp/jfs_mnt/warmup_dir/w";
 
+	printf("[*] Unlinking warmup file %s...\n", path);
+	if (unlink(path) < 0) {
+		printf("[-] Failed to unlink %s: %s\n", path, strerror(errno));
+		return -1;
+	}
+	printf("[+] Successfully unlinked warmup file %s\n", path);
+	return 0;
+}
+
+static int jfs_create_symlink(void)
+{
+	/*
+	 * A 300 byte target does not fit in the inode, so the symlink needs a
+	 * data block of its own: xtInsert() allocates it in dmap 0 while the
+	 * inode extent lands in iag0, which is the same dmap page.
+	 */
+	char target[301];
+	const char *path = "/tmp/jfs_mnt/trigger_dir/sym";
+
+	memset(target, 'A', 300);
+	target[300] = '\0';
+
+	printf("[*] Creating 300-byte symlink %s...\n", path);
+	if (symlink(target, path) < 0) {
+		printf("[-] Failed to symlink %s: %s\n", path, strerror(errno));
+		return -1;
+	}
+	printf("[+] Successfully created symlink %s\n", path);
+	return 0;
+}
+
+int main(int argc, char **argv)
+{
+	const char *mount_opts = (argc > 1) ? argv[1] : "errors=continue";
+	const char *order = (argc > 2) ? argv[2] : "create-first";
+	const int create_first = (strcmp(order, "create-first") == 0);
 	const char *img_path = "/tmp/jfs.img";
 	const char *mnt_path = "/tmp/jfs_mnt";
 	char loop_dev[64];
+	int res;
+
+	setvbuf(stdout, NULL, _IONBF, 0);
+	printf("[*] Starting deterministic dbUpdatePMap double-add reproducer "
+	       "(mount -o %s, %s)...\n", mount_opts, order);
 
 	if (mkdir(mnt_path, 0755) < 0 && errno != EEXIST) {
 		printf("[-] Failed to mkdir %s: %s\n", mnt_path, strerror(errno));
@@ -966,61 +1020,35 @@ int main(void)
 		exit(1);
 	}
 
-	/* Mount cleanly with valid inline log (no "nointegrity") */
-	int res = mount(loop_dev, mnt_path, "jfs", 0, "errors=continue");
+	res = mount(loop_dev, mnt_path, "jfs", 0, mount_opts);
 	if (res < 0) {
-		printf("[-] Failed to mount %s on %s with -o errors=continue: %s\n",
-		       loop_dev, mnt_path, strerror(errno));
+		printf("[-] Failed to mount %s on %s with -o %s: %s\n",
+		       loop_dev, mnt_path, mount_opts, strerror(errno));
 		cleanup_loop(loop_dev);
 		unlink(img_path);
 		rmdir(mnt_path);
 		exit(1);
 	}
-	printf("[+] Successfully mounted %s on %s with -o errors=continue\n", loop_dev, mnt_path);
+	printf("[+] Successfully mounted %s on %s with -o %s\n",
+	       loop_dev, mnt_path, mount_opts);
 
-	/* Step 1: Unlink warmup file "w" inside "warmup_dir" */
-	const char *warm_file = "/tmp/jfs_mnt/warmup_dir/w";
-	printf("[*] Unlinking warmup file %s...\n", warm_file);
-	res = unlink(warm_file);
-	if (res < 0) {
-		printf("[-] Failed to unlink %s: %s\n", warm_file, strerror(errno));
-		umount2(mnt_path, MNT_DETACH);
-		cleanup_loop(loop_dev);
-		unlink(img_path);
-		rmdir(mnt_path);
-		exit(1);
+	if (create_first) {
+		if (jfs_create_symlink() < 0)
+			goto fail;
+		/* let jfsCommit run txLazyCommit -> txUpdateMap -> dbUpdatePMap */
+		sleep(3);
+		if (jfs_warmup_unlink() < 0)
+			goto fail;
+		sleep(3);
+	} else {
+		if (jfs_warmup_unlink() < 0)
+			goto fail;
+		/* let jfs_lazycommit finish the COMMIT_DELETE transaction */
+		usleep(500000);
+		if (jfs_create_symlink() < 0)
+			goto fail;
+		sleep(3);
 	}
-	printf("[+] Successfully unlinked warmup file %s\n", warm_file);
-
-	/* Step 2: Allow jfs_lazycommit to process COMMIT_DELETE on iag0, advancing mp_iag->lsn != 0 */
-	printf("[*] Sleeping 500ms for jfs_lazycommit to advance mp_iag->lsn...\n");
-	usleep(500000);
-
-	/* Step 3: Symlink with >256 byte target inside "trigger_dir"
-	 * Allocates new inode 5 on B_INO, allocates 1 block in dmap 0 via xtInsert(),
-	 * and inserts "sym" into trigger_dir's external leaf dtpage (also on B_INO).
-	 * Lock merge causes UFO tlock in txLog(), leaving tblk->lsn == 0.
-	 */
-	char target_300[301];
-	memset(target_300, 'A', 300);
-	target_300[300] = '\0';
-
-	const char *sym_path = "/tmp/jfs_mnt/trigger_dir/sym";
-	printf("[*] Creating 300-byte symlink %s...\n", sym_path);
-	res = symlink(target_300, sym_path);
-	if (res < 0) {
-		printf("[-] Failed to symlink %s: %s\n", sym_path, strerror(errno));
-		umount2(mnt_path, MNT_DETACH);
-		cleanup_loop(loop_dev);
-		unlink(img_path);
-		rmdir(mnt_path);
-		exit(1);
-	}
-	printf("[+] Successfully created symlink %s\n", sym_path);
-
-	/* Step 4: Allow jfsCommit to execute txLazyCommit() -> txUpdateMap() -> dbUpdatePMap() twice on dmap 0 */
-	printf("[*] Sleeping 3 seconds to allow jfsCommit to execute txLazyCommit and trigger double-add BUG...\n");
-	sleep(3);
 
 	printf("[*] If execution reached here without kernel panic, cleaning up...\n");
 	umount2(mnt_path, MNT_DETACH);
@@ -1030,4 +1058,11 @@ int main(void)
 
 	printf("[+] Reproducer finished.\n");
 	return 0;
+
+fail:
+	umount2(mnt_path, MNT_DETACH);
+	cleanup_loop(loop_dev);
+	unlink(img_path);
+	rmdir(mnt_path);
+	return 1;
 }
