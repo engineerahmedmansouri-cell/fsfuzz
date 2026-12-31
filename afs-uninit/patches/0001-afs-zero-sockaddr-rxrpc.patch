@@ -1,0 +1,49 @@
+From 7db42090a1f7b82ddcc8cd48129bba55bd5225ce Mon Sep 17 00:00:00 2001
+From: Ahmed Al-Mansouri <engineerahmedmansouri@gmail.com>
+Date: Mon, 28 Dec 2026 15:47:44 +0200
+Subject: [PATCH] afs: zero sockaddr_rxrpc before looking up a peer
+
+afs_merge_fs_addr4() and afs_merge_fs_addr6() build a struct sockaddr_rxrpc on
+the stack and fill in only the fields they use.  srx_service, sin6_flowinfo,
+sin6_scope_id and the padding in the transport union are left uninitialised,
+and rxrpc_kernel_lookup_peer() copies the whole structure into peer->srx.
+
+The peer keepalive worker later transmits through udpv6_sendmsg(), which reads
+sin6_scope_id to decide whether to set fl6->flowi6_oif, so undefined bytes
+reach the routing lookup.  KMSAN reports a use of an uninitialised value in
+udpv6_sendmsg().
+
+Zero the structure so the peer address is fully defined.
+
+Fixes: 72904d7b9bfb ("rxrpc, afs: Allow afs to pin rxrpc_peer objects")
+Reported-by: syzbot+a48ba6309a042eb2d7ec@syzkaller.appspotmail.com
+Closes: https://syzkaller.appspot.com/bug?extid=a48ba6309a042eb2d7ec
+Signed-off-by: Ahmed Al-Mansouri <engineerahmedmansouri@gmail.com>
+---
+ fs/afs/addr_list.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/fs/afs/addr_list.c b/fs/afs/addr_list.c
+index 73195d7..4012bec 100644
+--- a/fs/afs/addr_list.c
++++ b/fs/afs/addr_list.c
+@@ -283,7 +283,7 @@ struct afs_vlserver_list *afs_dns_query(struct afs_cell *cell, time64_t *_expiry
+ int afs_merge_fs_addr4(struct afs_net *net, struct afs_addr_list *alist,
+ 		       __be32 xdr, u16 port)
+ {
+-	struct sockaddr_rxrpc srx;
++	struct sockaddr_rxrpc srx = {};
+ 	struct rxrpc_peer *peer;
+ 	int i;
+ 
+@@ -327,7 +327,7 @@ int afs_merge_fs_addr4(struct afs_net *net, struct afs_addr_list *alist,
+ int afs_merge_fs_addr6(struct afs_net *net, struct afs_addr_list *alist,
+ 		       __be32 *xdr, u16 port)
+ {
+-	struct sockaddr_rxrpc srx;
++	struct sockaddr_rxrpc srx = {};
+ 	struct rxrpc_peer *peer;
+ 	int i;
+ 
+-- 
+2.34.1
