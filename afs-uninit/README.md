@@ -8,8 +8,13 @@ In the Linux v7.4 source pinned by the workflow, `afs_merge_fs_addr4()` and `afs
 
 A candidate change that zero-initializes the structure in both functions was submitted to the AFS and kernel lists. The public patch is [here](https://lore.kernel.org/all/179846907141.975.320628451168647309@gmail.com/).
 
-## Reproduction status
+## Verified
 
-[Run #3](https://github.com/engineerahmedmansouri-cell/fsfuzz/actions/runs/52307561227) ran the control leg under KMSAN and reported the uninitialized value in `udpv6_sendmsg()`. The current workflow matrix contains only the control leg. The proposed change has not been tested in a patched leg, so this run does not show that the change prevents the report.
+[Run #4](https://github.com/engineerahmedmansouri-cell/fsfuzz/actions/runs/53013884878) ran the control and patched legs on Linux v7.4 at commit `87b69755cfd30f028f8f8822a7f1ea88036f7d88`, using the same workflow configuration.
 
-The workflow pins Linux v7.4 at commit `87b69755cfd30f028f8f8822a7f1ea88036f7d88`. Dispatch `afs-udpv6-kmsan-verify` from `main` with `workflow_dispatch`, then review the run summary and console artifact.
+| leg | result |
+| --- | --- |
+| control | 1 `KMSAN: uninit-value` report in `udpv6_sendmsg+0x1ff8/0x37b0` at 130.49 s of guest time |
+| patched | 0 KMSAN faults |
+
+The control leg's origin stack includes `rxrpc_lookup_peer`, `rxrpc_kernel_lookup_peer`, `afs_merge_fs_addr6`, `afs_parse_text_addrs`, and `afs_lookup_cell`.
