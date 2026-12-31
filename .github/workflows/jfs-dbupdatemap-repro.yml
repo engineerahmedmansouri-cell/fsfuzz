@@ -6,6 +6,11 @@
 name: jfs-dbUpdatePMap-repro
 on:
   workflow_dispatch:
+
+env:
+  KERNEL_REPO: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+  KERNEL_TAG: v7.4
+  KERNEL_SHA: 87b69755cfd30f028f8f8822a7f1ea88036f7d88
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -26,8 +31,14 @@ jobs:
       - name: Build kernel (${{ matrix.variant }})
         run: |
           set -e
-          git clone --depth 1 https://github.com/torvalds/linux.git linux
+          git init linux
           cd linux
+          git remote add origin "$KERNEL_REPO"
+          git fetch --depth 1 origin "refs/tags/$KERNEL_TAG"
+          git checkout --detach FETCH_HEAD
+          HEAD_SHA=$(git rev-parse HEAD)
+          echo "kernel pin $KERNEL_TAG -> $HEAD_SHA"
+          test "$HEAD_SHA" = "$KERNEL_SHA" || { echo "wrong kernel commit: got $HEAD_SHA want $KERNEL_SHA"; exit 1; }
           git rev-parse HEAD > ../kernel-sha.txt
           make defconfig
           # syzbot found this bug on a PREEMPT_RT kernel; jfsCommit/jfs_lazycommit
@@ -88,3 +99,17 @@ jobs:
           path: |
             dmesg-${{ matrix.variant }}.log
             kernel-sha.txt
+
+      - name: Assert the expected outcome
+        run: |
+          set -e
+          LOG="dmesg-${{ matrix.variant }}.log"
+          test -s "$LOG"
+          if [ "${{ matrix.variant }}" = "control" ]; then
+            grep -qE 'corrupted list|list_add double add|Kernel panic' "$LOG" || { echo "control did not reproduce"; exit 1; }
+            echo "control: reproduced"
+          else
+            grep -qE 'corrupted list|list_add double add|Kernel panic' "$LOG" && { echo "patched still reports"; exit 1; }
+            grep -q 'Reproducer finished' "$LOG" || { echo "patched leg did not finish the reproducer"; exit 1; }
+            echo "patched: clean"
+          fi
